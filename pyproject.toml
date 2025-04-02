@@ -1,0 +1,17 @@
+[project]
+name = "gstmm"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "autograd>=1.7.0",
+    "matplotlib>=3.10.1",
+    "pymanopt>=2.2.1",
+    "scipy>=1.15.2",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+packages = ["src/gstmm"]
