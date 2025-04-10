@@ -53,6 +53,7 @@ def cost(S, v):
     alpha = alpha / np.sum(alpha)
     alpha = np.expand_dims(alpha, 1)
     loglikvec = logsumexp(np.log(alpha) + log_q, axis=0)
+    print(sum(loglikvec))
     return -np.sum(loglikvec)
 
 # Optimize
