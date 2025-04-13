@@ -5,7 +5,7 @@ import time
 import numpy as np
 import matplotlib.pyplot as plt
 import torch
-from tmixfit import STMMVectorized
+from gstmm.tmixfit import STMMVectorized
 
 
 np.random.seed(38)
