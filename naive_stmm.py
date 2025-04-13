@@ -11,7 +11,7 @@ from gstmm.tmixfit import STMMVectorized
 import pymanopt
 from pymanopt import Problem
 from pymanopt.manifolds import Euclidean, Product, SymmetricPositiveDefinite
-from pymanopt.optimizers import SteepestDescent
+from pymanopt.optimizers import SteepestDescent, ConjugateGradient
 
 def generate_student_t_blobs(N, D, K, pi, mu, Sigma, dof):
     """
@@ -46,7 +46,7 @@ def generate_student_t_blobs(N, D, K, pi, mu, Sigma, dof):
     
     return samples, components
 
-def naive_stmm_optimization(samples, K, max_iter=100, tol=1e-6, init_dof=10.0):
+def naive_stmm_optimization(samples, K, max_iter=100, tol=1e-6, init_dof=10.0, optimizer_type="steepest"):
     """
     Naive implementation of Student-T Mixture Model optimization using separate 
     manifolds for means, scales, and degrees of freedom.
@@ -57,6 +57,7 @@ def naive_stmm_optimization(samples, K, max_iter=100, tol=1e-6, init_dof=10.0):
         max_iter: Maximum number of iterations
         tol: Convergence tolerance
         init_dof: Initial value for degrees of freedom
+        optimizer_type: Type of optimizer to use ("steepest" or "conjugate")
         
     Returns:
         Estimated parameters: [mu, Sigma, dof, pi, log_likelihoods]
@@ -127,13 +128,22 @@ def naive_stmm_optimization(samples, K, max_iter=100, tol=1e-6, init_dof=10.0):
     # Create the optimization problem
     problem = Problem(manifold, cost)
     
-    # Initialize a simple optimizer with log_verbosity=2 to track cost per iteration
-    optimizer = SteepestDescent(
-        verbosity=1,
-        max_iterations=max_iter,
-        min_gradient_norm=tol,
-        log_verbosity=2  # Track cost at each iteration
-    )
+    # Choose the optimizer based on optimizer_type
+    if optimizer_type.lower() == "conjugate":
+        optimizer = ConjugateGradient(
+            beta_rule="HestenesStiefel",  # Default rule
+            verbosity=1,
+            max_iterations=max_iter,
+            min_gradient_norm=tol,
+            log_verbosity=2  # Track cost at each iteration
+        )
+    else:  # Default to steepest descent
+        optimizer = SteepestDescent(
+            verbosity=1,
+            max_iterations=max_iter,
+            min_gradient_norm=tol,
+            log_verbosity=2  # Track cost at each iteration
+        )
     
     # Use initialization for degrees of freedom
     init_log_dofs = np.log(np.ones(K) * init_dof)
@@ -170,7 +180,7 @@ def naive_stmm_optimization(samples, K, max_iter=100, tol=1e-6, init_dof=10.0):
     if result.log and 'iterations' in result.log and 'cost' in result.log['iterations']:
         log_likelihoods = [-cost for cost in result.log['iterations']['cost']]
     
-    return mus, Sigmas, dofs, pi, log_likelihoods
+    return mus, Sigmas, dofs, pi, log_likelihoods, optimizer_type
 
 def vectorized_stmm_optimization(samples, K, max_iter=100, init_dof=10.0):
     """
@@ -417,20 +427,27 @@ if __name__ == "__main__":
     print("Generating synthetic data from Student-T mixture...")
     samples, components = generate_student_t_blobs(N, D, K, pi, mu, Sigma, dof)
     
-    # Compare both optimization methods
-    print("\n1. Running naive STMM optimization using pymanopt...")
-    mu_hat1, Sigma_hat1, dof_hat1, pi_hat1, log_likelihoods1 = naive_stmm_optimization(samples, K)
+    # Compare multiple optimization methods
+    print("\n1. Running Steepest Descent optimization...")
+    mu_hat1, Sigma_hat1, dof_hat1, pi_hat1, log_likelihoods1, opt_type1 = naive_stmm_optimization(
+        samples, K, optimizer_type="steepest"
+    )
     
-    print("\n2. Running vectorized STMM implementation...")
-    mu_hat2, Sigma_hat2, dof_hat2, pi_hat2, log_likelihoods2 = vectorized_stmm_optimization(samples, K)
+    print("\n2. Running Conjugate Gradient optimization...")
+    mu_hat2, Sigma_hat2, dof_hat2, pi_hat2, log_likelihoods2, opt_type2 = naive_stmm_optimization(
+        samples, K, optimizer_type="conjugate"
+    )
     
-    # Print results for both methods
-    methods = ["Optimization-based (PyManopt)", "Vectorized STMM (gstmm)"]
-    all_mu = [mu_hat1, mu_hat2]
-    all_Sigma = [Sigma_hat1, Sigma_hat2]
-    all_dof = [dof_hat1, dof_hat2]
-    all_pi = [pi_hat1, pi_hat2]
-    all_ll = [log_likelihoods1, log_likelihoods2]
+    print("\n3. Running vectorized STMM implementation...")
+    mu_hat3, Sigma_hat3, dof_hat3, pi_hat3, log_likelihoods3 = vectorized_stmm_optimization(samples, K)
+    
+    # Print results for all methods
+    methods = ["Steepest Descent", "Conjugate Gradient", "Vectorized STMM (gstmm)"]
+    all_mu = [mu_hat1, mu_hat2, mu_hat3]
+    all_Sigma = [Sigma_hat1, Sigma_hat2, Sigma_hat3]
+    all_dof = [dof_hat1, dof_hat2, dof_hat3]
+    all_pi = [pi_hat1, pi_hat2, pi_hat3]
+    all_ll = [log_likelihoods1, log_likelihoods2, log_likelihoods3]
     
     for i, method in enumerate(methods):
         print(f"\n--- {method} Results ---")
@@ -448,23 +465,19 @@ if __name__ == "__main__":
             title_suffix=f" ({method})"
         )
     
-    # Compare log-likelihoods from both methods
+    # Compare log-likelihoods from all methods
     print("\nPlotting comparison of log-likelihoods...")
     plt.figure(figsize=(12, 6))
     
-    # Adjust for different lengths
-    max_len = max(len(log_likelihoods1) if log_likelihoods1 is not None else 0,
-                  len(log_likelihoods2) if log_likelihoods2 is not None else 0)
+    # Plot data for all methods
+    colors = ['blue', 'green', 'orange']
+    markers = ['o', '^', 's']
     
-    if log_likelihoods1 is not None:
-        iterations1 = np.arange(len(log_likelihoods1))
-        plt.plot(iterations1, log_likelihoods1, marker='o', linestyle='-', markersize=4, 
-                 label=f'{methods[0]}')
-    
-    if log_likelihoods2 is not None:
-        iterations2 = np.arange(len(log_likelihoods2))
-        plt.plot(iterations2, log_likelihoods2, marker='s', linestyle='-', markersize=4, 
-                 label=f'{methods[1]}')
+    for i, method in enumerate(methods):
+        if all_ll[i] is not None:
+            iterations = np.arange(len(all_ll[i]))
+            plt.plot(iterations, all_ll[i], marker=markers[i], color=colors[i], 
+                     linestyle='-', markersize=4, label=f'{method}')
     
     plt.xlabel('Iteration')
     plt.ylabel('Log-Likelihood')
