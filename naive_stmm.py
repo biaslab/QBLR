@@ -1,0 +1,274 @@
+import numpy as np
+import autograd.numpy as np
+from autograd.scipy.special import logsumexp, gammaln
+from scipy.stats import multivariate_normal, t
+from scipy.special import gamma
+import matplotlib.pyplot as plt
+
+# Import pymanopt components
+import pymanopt
+from pymanopt import Problem
+from pymanopt.manifolds import Euclidean, Product, SymmetricPositiveDefinite
+from pymanopt.optimizers import SteepestDescent
+
+def generate_student_t_blobs(N, D, K, pi, mu, Sigma, dof):
+    """
+    Generate synthetic data from a Student-T Mixture Model.
+    
+    Args:
+        N: Number of data points
+        D: Dimension of the data
+        K: Number of mixture components
+        pi: Mixture weights
+        mu: List of mean vectors
+        Sigma: List of scale matrices
+        dof: List of degrees of freedom
+        
+    Returns:
+        samples: N x D array of data points
+        components: N array of component assignments
+    """
+    components = np.random.choice(K, size=N, p=pi)
+    samples = np.zeros((N, D))
+    for k in range(K):
+        indices = k == components
+        n_k = indices.sum()
+        
+        # Generate multivariate Student-T samples
+        # For each component, generate n_k samples from multivariate Student-T
+        # Using the fact that T = mu + X/sqrt(u/dof) where X ~ N(0, Sigma) and u ~ Chi^2(dof)
+        normal_samples = np.random.multivariate_normal(np.zeros(D), Sigma[k], n_k)
+        chi2_samples = np.random.chisquare(dof[k], n_k) / dof[k]
+        t_samples = mu[k] + normal_samples / np.sqrt(chi2_samples.reshape(-1, 1))
+        samples[indices, :] = t_samples
+    
+    return samples, components
+
+def naive_stmm_optimization(samples, K, max_iter=100, tol=1e-6, init_dof=10.0):
+    """
+    Naive implementation of Student-T Mixture Model optimization using separate 
+    manifolds for means, scales, and degrees of freedom.
+    
+    Args:
+        samples: N x D array of data points
+        K: Number of mixture components
+        max_iter: Maximum number of iterations
+        tol: Convergence tolerance
+        init_dof: Initial value for degrees of freedom
+        
+    Returns:
+        Estimated parameters: [mu, Sigma, dof, pi]
+    """
+    N, D = samples.shape
+    
+    # Define the product manifold with separate components for
+    # - each mean (Euclidean(D))
+    # - each scale matrix (SymmetricPositiveDefinite(D))
+    # - each degree of freedom (ParametrizedPositiveReals)
+    # - mixture weights (Euclidean(K-1))
+    
+    # Create the product manifold
+    manifold = Product([
+        Euclidean(K, D),                   # Means
+        SymmetricPositiveDefinite(D, k=K), # Scale matrices
+        Euclidean(K),                      # Degrees of freedom (parametrized as log(dof))
+        Euclidean(K-1)                     # Mixture weights
+    ])
+    
+    # Define the cost function
+    @pymanopt.function.autograd(manifold)
+    def cost(mus, Sigmas, log_dofs, v):
+        # Transform log_dofs to ensure positivity
+        dofs = np.exp(log_dofs)
+        
+        # Compute mixture weights using log-sum-exp trick
+        nu = np.append(v, 0)
+        alpha = np.exp(nu)
+        alpha = alpha / np.sum(alpha)
+        
+        # Initialize log probabilities
+        log_q = []
+        
+        # Compute log-likelihood for each component
+        for k in range(K):
+            # Compute constants for multivariate t-distribution
+            dof_k = dofs[k]
+            
+            # Compute normalized term for Student-T PDF
+            const = (
+                gammaln((dof_k + D) / 2.0) - 
+                gammaln(dof_k / 2.0) - 
+                (D / 2.0) * np.log(dof_k * np.pi) - 
+                0.5 * np.linalg.slogdet(Sigmas[k])[1]
+            )
+            
+            # Compute differences: (N, D)
+            diff = samples - mus[k].reshape(1, D)
+            
+            # Compute Mahalanobis distance
+            Sigma_inv = np.linalg.inv(Sigmas[k])
+            quad = np.sum(diff @ Sigma_inv * diff, axis=1)
+            
+            # Compute Student-T log-density
+            log_density = const - ((dof_k + D) / 2.0) * np.log(1.0 + quad / dof_k)
+            log_q.append(log_density)
+        
+        # Stack the log probabilities
+        log_q = np.stack(log_q)
+        
+        # Compute mixture log-likelihood
+        loglikvec = logsumexp(np.log(alpha).reshape(-1, 1) + log_q, axis=0)
+        
+        # Return negative log-likelihood
+        return -np.sum(loglikvec)
+    
+    # Create the optimization problem
+    problem = Problem(manifold, cost)
+    
+    # Initialize a simple optimizer
+    optimizer = SteepestDescent(
+        verbosity=1,
+        max_iterations=max_iter,
+        min_gradient_norm=tol
+    )
+    
+    # Use initialization for degrees of freedom
+    init_log_dofs = np.log(np.ones(K) * init_dof)
+    
+    # Random initialization for means - pick K random data points
+    idx = np.random.choice(N, K, replace=False)
+    init_means = samples[idx]
+    
+    # Initialize scale matrices with identity matrices
+    init_scales = np.array([np.eye(D) for _ in range(K)])
+    
+    # Initialize mixture weights uniformly
+    init_weights = np.zeros(K-1)
+    
+    # Run the optimization with the specified initial point
+    result = optimizer.run(
+        problem, 
+        initial_point=[init_means, init_scales, init_log_dofs, init_weights]
+    )
+
+    mus = result.point[0]
+    Sigmas = result.point[1]
+    dofs = np.exp(result.point[2])  # Convert back from log space
+    v = result.point[3]
+    
+    # Convert log weights to probabilities
+    nu = np.append(v, 0)
+    pi = np.exp(nu)
+    pi = pi / np.sum(pi)
+
+    return mus, Sigmas, dofs, pi
+
+def plot_stmm_results(samples, components, mu, Sigma, dof, pi):
+    """
+    Plot the STMM results.
+    
+    Args:
+        samples: N x D array of data points
+        components: N array of true component assignments
+        mu: List of K mean vectors
+        Sigma: List of K scale matrices
+        dof: List of K degrees of freedom
+        pi: K array of mixture weights
+    """
+    N, D = samples.shape
+    K = len(mu)
+    
+    if D != 2:
+        print("Plotting only supported for 2D data")
+        return
+    
+    plt.figure(figsize=(10, 8))
+    
+    # Plot data points
+    colors = ["r", "g", "b", "c", "m", "y"]
+    colors = colors[:K]  # Limit colors to the number of components
+    
+    for k in range(K):
+        indices = k == components
+        plt.scatter(samples[indices, 0], samples[indices, 1], 
+                   alpha=0.4, color=colors[k], label=f'Cluster {k+1}')
+    
+    # Create grid for contours
+    x_grid = np.linspace(min(samples[:, 0]) - 1, max(samples[:, 0]) + 1, 100)
+    y_grid = np.linspace(min(samples[:, 1]) - 1, max(samples[:, 1]) + 1, 100)
+    X, Y = np.meshgrid(x_grid, y_grid)
+    grid_points = np.column_stack((X.ravel(), Y.ravel()))
+    
+    # Calculate mixture density
+    Z = np.zeros((len(grid_points),))
+    for k in range(K):
+        # Create Student-T PDF at grid points
+        density = np.zeros((len(grid_points),))
+        diff = grid_points - mu[k]
+        mahalanobis = np.sum(diff @ np.linalg.inv(Sigma[k]) * diff, axis=1)
+        
+        # Constants for Student-T PDF
+        const = (
+            gamma((dof[k] + D) / 2.0) / 
+            (gamma(dof[k] / 2.0) * (dof[k] * np.pi) ** (D / 2.0) * 
+             np.sqrt(np.linalg.det(Sigma[k])))
+        )
+        
+        # Student-T density
+        density = const * (1 + mahalanobis / dof[k]) ** (-(dof[k] + D) / 2.0)
+        Z += pi[k] * density
+    
+    # Plot contours
+    Z = Z.reshape(X.shape)
+    plt.contour(X, Y, Z, levels=10, alpha=0.7, cmap='viridis')
+    
+    # Plot component centers
+    for k in range(K):
+        plt.scatter(mu[k][0], mu[k][1], s=100, c=colors[k], marker='X', 
+                   edgecolors='k', linewidths=1, label=f'Mean {k+1}')
+        
+    plt.title('Student-T Mixture Model: Data Points and Inferred Distributions')
+    plt.legend()
+    plt.axis('equal')
+    plt.grid(True, alpha=0.3)
+    plt.tight_layout()
+    plt.savefig('stmm_results.png')
+    plt.show()
+
+if __name__ == "__main__":
+    # Set random seed for reproducibility
+    np.random.seed(42)
+    
+    # Number of data points, dimension, and number of clusters
+    N, D, K = 1000, 2, 3
+    
+    # True parameters
+    pi = [0.2, 0.5, 0.3]
+    mu = [np.array([-4, 1]), np.array([0, 0]), np.array([3, -2])]
+    Sigma = [
+        np.array([[2, 0.5], [0.5, 1]]),
+        np.array([[1, -0.7], [-0.7, 2]]),
+        np.array([[1.5, 0], [0, 0.8]]),
+    ]
+    # Degrees of freedom - lower values (3-10) give heavier tails
+    dof = [5, 8, 15]
+    
+    # Generate data
+    print("Generating synthetic data from Student-T mixture...")
+    samples, components = generate_student_t_blobs(N, D, K, pi, mu, Sigma, dof)
+    
+    # Run STMM optimization
+    print("Running naive STMM optimization...")
+    mu_hat, Sigma_hat, dof_hat, pi_hat = naive_stmm_optimization(samples, K)
+    
+    # Print results
+    print("\nEstimated parameters:")
+    for k in range(K):
+        print(f"\nComponent {k+1}:")
+        print(f"Mean: {mu_hat[k]}")
+        print(f"Scale matrix:\n{Sigma_hat[k]}")
+        print(f"Degrees of freedom: {dof_hat[k]:.2f}")
+        print(f"Weight: {pi_hat[k]:.2f}")
+    
+    # Plot results
+    plot_stmm_results(samples, components, mu_hat, Sigma_hat, dof_hat, pi_hat) 
