@@ -4,6 +4,8 @@ from autograd.scipy.special import logsumexp, gammaln
 from scipy.stats import multivariate_normal, t
 from scipy.special import gamma
 import matplotlib.pyplot as plt
+import torch
+from gstmm.tmixfit import STMMVectorized
 
 # Import pymanopt components
 import pymanopt
@@ -170,6 +172,38 @@ def naive_stmm_optimization(samples, K, max_iter=100, tol=1e-6, init_dof=10.0):
     
     return mus, Sigmas, dofs, pi, log_likelihoods
 
+def vectorized_stmm_optimization(samples, K, max_iter=100, init_dof=10.0):
+    """
+    Run Student-T Mixture Model optimization using vectorized implementation from gstmm.
+    
+    Args:
+        samples: N x D array of data points
+        K: Number of mixture components
+        max_iter: Maximum number of iterations
+        init_dof: Initial value for degrees of freedom
+        
+    Returns:
+        Estimated parameters: [mu, Sigma, dof, pi, log_likelihoods]
+    """
+    N, D = samples.shape
+    
+    # Convert numpy array to torch tensor with double precision (float64)
+    samples_tensor = torch.from_numpy(samples).to(torch.float64)
+    
+    # Initialize and run vectorized STMM with the same precision
+    model = STMMVectorized(p=D, g=K, v=init_dof, tune_v=False)
+    
+    # Fit the model
+    log_likelihoods = model.fit(samples_tensor, num_iters=max_iter)
+    
+    # Extract parameters
+    mu = model.mus.detach().cpu().numpy()
+    Sigma = model.Sigmas.detach().cpu().numpy()
+    dof = model.vs.detach().cpu().numpy()
+    pi = model.pi.detach().cpu().numpy()
+    
+    return mu, Sigma, dof, pi, log_likelihoods
+
 def plot_stmm_results(samples, components, mu, Sigma, dof, pi):
     """
     Plot the STMM results.
@@ -265,7 +299,7 @@ def plot_loglikelihood(log_likelihoods, title="Log-Likelihood Evolution"):
     plt.savefig('stmm_loglikelihood.png')
     plt.show()
 
-def plot_combined_results(samples, components, mu, Sigma, dof, pi, log_likelihoods):
+def plot_combined_results(samples, components, mu, Sigma, dof, pi, log_likelihoods, title_suffix=""):
     """
     Create a combined plot showing both log-likelihood evolution and STMM clustering results
     in a single figure with multiple subplots.
@@ -278,6 +312,7 @@ def plot_combined_results(samples, components, mu, Sigma, dof, pi, log_likelihoo
         dof: List of K degrees of freedom
         pi: K array of mixture weights
         log_likelihoods: List of log-likelihood values per iteration
+        title_suffix: Suffix for the plot title
     """
     N, D = samples.shape
     K = len(mu)
@@ -301,7 +336,7 @@ def plot_combined_results(samples, components, mu, Sigma, dof, pi, log_likelihoo
         ax1.plot(iterations, log_likelihoods, marker='o', linestyle='-', markersize=4)
         ax1.set_xlabel('Iteration')
         ax1.set_ylabel('Log-Likelihood')
-        ax1.set_title('Log-Likelihood Evolution')
+        ax1.set_title('Log-Likelihood Evolution' + title_suffix)
         ax1.grid(True)
     
     # Plot STMM clustering results
@@ -350,18 +385,19 @@ def plot_combined_results(samples, components, mu, Sigma, dof, pi, log_likelihoo
         ax2.scatter(mu[k][0], mu[k][1], s=100, c=colors[k], marker='X', 
                   edgecolors='k', linewidths=1, label=f'Mean {k+1}')
     
-    ax2.set_title('Student-T Mixture Model Clustering Results')
+    ax2.set_title('Student-T Mixture Model Clustering Results' + title_suffix)
     ax2.legend()
     ax2.set_aspect('equal')
     ax2.grid(True, alpha=0.3)
     
     plt.tight_layout()
-    plt.savefig('stmm_combined_results.png', dpi=300)
+    plt.savefig('stmm_combined_results' + title_suffix + '.png', dpi=300)
     plt.show()
 
 if __name__ == "__main__":
     # Set random seed for reproducibility
     np.random.seed(42)
+    torch.manual_seed(42)
     
     # Number of data points, dimension, and number of clusters
     N, D, K = 1000, 2, 3
@@ -381,26 +417,60 @@ if __name__ == "__main__":
     print("Generating synthetic data from Student-T mixture...")
     samples, components = generate_student_t_blobs(N, D, K, pi, mu, Sigma, dof)
     
-    # Run STMM optimization
-    print("Running naive STMM optimization...")
-    mu_hat, Sigma_hat, dof_hat, pi_hat, log_likelihoods = naive_stmm_optimization(samples, K)
+    # Compare both optimization methods
+    print("\n1. Running naive STMM optimization using pymanopt...")
+    mu_hat1, Sigma_hat1, dof_hat1, pi_hat1, log_likelihoods1 = naive_stmm_optimization(samples, K)
     
-    # Print results
-    print("\nEstimated parameters:")
-    for k in range(K):
-        print(f"\nComponent {k+1}:")
-        print(f"Mean: {mu_hat[k]}")
-        print(f"Scale matrix:\n{Sigma_hat[k]}")
-        print(f"Degrees of freedom: {dof_hat[k]:.2f}")
-        print(f"Weight: {pi_hat[k]:.2f}")
+    print("\n2. Running vectorized STMM implementation...")
+    mu_hat2, Sigma_hat2, dof_hat2, pi_hat2, log_likelihoods2 = vectorized_stmm_optimization(samples, K)
     
-    # Plot combined results - both log-likelihood and clustering
-    print("\nPlotting combined results...")
-    plot_combined_results(samples, components, mu_hat, Sigma_hat, dof_hat, pi_hat, log_likelihoods)
+    # Print results for both methods
+    methods = ["Optimization-based (PyManopt)", "Vectorized STMM (gstmm)"]
+    all_mu = [mu_hat1, mu_hat2]
+    all_Sigma = [Sigma_hat1, Sigma_hat2]
+    all_dof = [dof_hat1, dof_hat2]
+    all_pi = [pi_hat1, pi_hat2]
+    all_ll = [log_likelihoods1, log_likelihoods2]
     
-    # Uncommenting these lines will generate the individual plots if needed
-    # if log_likelihoods is not None:
-    #     print("\nPlotting log-likelihood progression...")
-    #     plot_loglikelihood(log_likelihoods, "Student-T Mixture Model: Log-Likelihood Evolution")
-    # print("\nPlotting clustering results...")
-    # plot_stmm_results(samples, components, mu_hat, Sigma_hat, dof_hat, pi_hat) 
+    for i, method in enumerate(methods):
+        print(f"\n--- {method} Results ---")
+        for k in range(K):
+            print(f"\nComponent {k+1}:")
+            print(f"Mean: {all_mu[i][k]}")
+            print(f"Scale matrix:\n{all_Sigma[i][k]}")
+            print(f"Degrees of freedom: {all_dof[i][k]:.2f}")
+            print(f"Weight: {all_pi[i][k]:.2f}")
+        
+        # Plot combined results for this method
+        print(f"\nPlotting combined results for {method}...")
+        plot_combined_results(
+            samples, components, all_mu[i], all_Sigma[i], all_dof[i], all_pi[i], all_ll[i], 
+            title_suffix=f" ({method})"
+        )
+    
+    # Compare log-likelihoods from both methods
+    print("\nPlotting comparison of log-likelihoods...")
+    plt.figure(figsize=(12, 6))
+    
+    # Adjust for different lengths
+    max_len = max(len(log_likelihoods1) if log_likelihoods1 is not None else 0,
+                  len(log_likelihoods2) if log_likelihoods2 is not None else 0)
+    
+    if log_likelihoods1 is not None:
+        iterations1 = np.arange(len(log_likelihoods1))
+        plt.plot(iterations1, log_likelihoods1, marker='o', linestyle='-', markersize=4, 
+                 label=f'{methods[0]}')
+    
+    if log_likelihoods2 is not None:
+        iterations2 = np.arange(len(log_likelihoods2))
+        plt.plot(iterations2, log_likelihoods2, marker='s', linestyle='-', markersize=4, 
+                 label=f'{methods[1]}')
+    
+    plt.xlabel('Iteration')
+    plt.ylabel('Log-Likelihood')
+    plt.title('Comparison of Log-Likelihood Evolution Between Methods')
+    plt.legend()
+    plt.grid(True)
+    plt.tight_layout()
+    plt.savefig('stmm_method_comparison.png', dpi=300)
+    plt.show() 
