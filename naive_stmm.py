@@ -57,7 +57,7 @@ def naive_stmm_optimization(samples, K, max_iter=100, tol=1e-6, init_dof=10.0):
         init_dof: Initial value for degrees of freedom
         
     Returns:
-        Estimated parameters: [mu, Sigma, dof, pi]
+        Estimated parameters: [mu, Sigma, dof, pi, log_likelihoods]
     """
     N, D = samples.shape
     
@@ -125,11 +125,12 @@ def naive_stmm_optimization(samples, K, max_iter=100, tol=1e-6, init_dof=10.0):
     # Create the optimization problem
     problem = Problem(manifold, cost)
     
-    # Initialize a simple optimizer
+    # Initialize a simple optimizer with log_verbosity=2 to track cost per iteration
     optimizer = SteepestDescent(
         verbosity=1,
         max_iterations=max_iter,
-        min_gradient_norm=tol
+        min_gradient_norm=tol,
+        log_verbosity=2  # Track cost at each iteration
     )
     
     # Use initialization for degrees of freedom
@@ -160,8 +161,14 @@ def naive_stmm_optimization(samples, K, max_iter=100, tol=1e-6, init_dof=10.0):
     nu = np.append(v, 0)
     pi = np.exp(nu)
     pi = pi / np.sum(pi)
-
-    return mus, Sigmas, dofs, pi
+    
+    # Extract log-likelihoods from the optimization history
+    # Note: The cost function returns negative log-likelihood, so we negate to get log-likelihood
+    log_likelihoods = None
+    if result.log and 'iterations' in result.log and 'cost' in result.log['iterations']:
+        log_likelihoods = [-cost for cost in result.log['iterations']['cost']]
+    
+    return mus, Sigmas, dofs, pi, log_likelihoods
 
 def plot_stmm_results(samples, components, mu, Sigma, dof, pi):
     """
@@ -235,6 +242,123 @@ def plot_stmm_results(samples, components, mu, Sigma, dof, pi):
     plt.savefig('stmm_results.png')
     plt.show()
 
+def plot_loglikelihood(log_likelihoods, title="Log-Likelihood Evolution"):
+    """
+    Plot the log-likelihood progression during optimization.
+    
+    Args:
+        log_likelihoods: List of log-likelihood values per iteration
+        title: Title for the plot
+    """
+    if log_likelihoods is None or len(log_likelihoods) == 0:
+        print("No log-likelihood data available to plot.")
+        return
+    
+    plt.figure(figsize=(10, 6))
+    iterations = np.arange(len(log_likelihoods))
+    plt.plot(iterations, log_likelihoods, marker='o', linestyle='-', markersize=4)
+    plt.xlabel('Iteration')
+    plt.ylabel('Log-Likelihood')
+    plt.title(title)
+    plt.grid(True)
+    plt.tight_layout()
+    plt.savefig('stmm_loglikelihood.png')
+    plt.show()
+
+def plot_combined_results(samples, components, mu, Sigma, dof, pi, log_likelihoods):
+    """
+    Create a combined plot showing both log-likelihood evolution and STMM clustering results
+    in a single figure with multiple subplots.
+    
+    Args:
+        samples: N x D array of data points
+        components: N array of true component assignments
+        mu: List of K mean vectors
+        Sigma: List of K scale matrices
+        dof: List of K degrees of freedom
+        pi: K array of mixture weights
+        log_likelihoods: List of log-likelihood values per iteration
+    """
+    N, D = samples.shape
+    K = len(mu)
+    
+    if D != 2:
+        print("Warning: Clustering visualization only supported for 2D data")
+    
+    if log_likelihoods is None or len(log_likelihoods) == 0:
+        print("Warning: No log-likelihood data available to plot")
+        has_loglik = False
+    else:
+        has_loglik = True
+    
+    # Create a figure with subplots
+    fig = plt.figure(figsize=(16, 8))
+    
+    # Plot log-likelihood evolution
+    if has_loglik:
+        ax1 = fig.add_subplot(1, 2, 1)
+        iterations = np.arange(len(log_likelihoods))
+        ax1.plot(iterations, log_likelihoods, marker='o', linestyle='-', markersize=4)
+        ax1.set_xlabel('Iteration')
+        ax1.set_ylabel('Log-Likelihood')
+        ax1.set_title('Log-Likelihood Evolution')
+        ax1.grid(True)
+    
+    # Plot STMM clustering results
+    ax2 = fig.add_subplot(1, 2, 2)
+    
+    # Plot data points
+    colors = ["r", "g", "b", "c", "m", "y"]
+    colors = colors[:K]  # Limit colors to the number of components
+    
+    for k in range(K):
+        indices = k == components
+        ax2.scatter(samples[indices, 0], samples[indices, 1], 
+                  alpha=0.4, color=colors[k], label=f'Cluster {k+1}')
+    
+    # Create grid for contours
+    x_grid = np.linspace(min(samples[:, 0]) - 1, max(samples[:, 0]) + 1, 100)
+    y_grid = np.linspace(min(samples[:, 1]) - 1, max(samples[:, 1]) + 1, 100)
+    X, Y = np.meshgrid(x_grid, y_grid)
+    grid_points = np.column_stack((X.ravel(), Y.ravel()))
+    
+    # Calculate mixture density
+    Z = np.zeros((len(grid_points),))
+    for k in range(K):
+        # Create Student-T PDF at grid points
+        density = np.zeros((len(grid_points),))
+        diff = grid_points - mu[k]
+        mahalanobis = np.sum(diff @ np.linalg.inv(Sigma[k]) * diff, axis=1)
+        
+        # Constants for Student-T PDF
+        const = (
+            gamma((dof[k] + D) / 2.0) / 
+            (gamma(dof[k] / 2.0) * (dof[k] * np.pi) ** (D / 2.0) * 
+             np.sqrt(np.linalg.det(Sigma[k])))
+        )
+        
+        # Student-T density
+        density = const * (1 + mahalanobis / dof[k]) ** (-(dof[k] + D) / 2.0)
+        Z += pi[k] * density
+    
+    # Plot contours
+    Z = Z.reshape(X.shape)
+    ax2.contour(X, Y, Z, levels=10, alpha=0.7, cmap='viridis')
+    
+    # Plot component centers
+    for k in range(K):
+        ax2.scatter(mu[k][0], mu[k][1], s=100, c=colors[k], marker='X', 
+                  edgecolors='k', linewidths=1, label=f'Mean {k+1}')
+    
+    ax2.set_title('Student-T Mixture Model Clustering Results')
+    ax2.legend()
+    ax2.set_aspect('equal')
+    ax2.grid(True, alpha=0.3)
+    
+    plt.tight_layout()
+    plt.savefig('stmm_combined_results.png', dpi=300)
+    plt.show()
+
 if __name__ == "__main__":
     # Set random seed for reproducibility
     np.random.seed(42)
@@ -259,7 +383,7 @@ if __name__ == "__main__":
     
     # Run STMM optimization
     print("Running naive STMM optimization...")
-    mu_hat, Sigma_hat, dof_hat, pi_hat = naive_stmm_optimization(samples, K)
+    mu_hat, Sigma_hat, dof_hat, pi_hat, log_likelihoods = naive_stmm_optimization(samples, K)
     
     # Print results
     print("\nEstimated parameters:")
@@ -270,5 +394,13 @@ if __name__ == "__main__":
         print(f"Degrees of freedom: {dof_hat[k]:.2f}")
         print(f"Weight: {pi_hat[k]:.2f}")
     
-    # Plot results
-    plot_stmm_results(samples, components, mu_hat, Sigma_hat, dof_hat, pi_hat) 
+    # Plot combined results - both log-likelihood and clustering
+    print("\nPlotting combined results...")
+    plot_combined_results(samples, components, mu_hat, Sigma_hat, dof_hat, pi_hat, log_likelihoods)
+    
+    # Uncommenting these lines will generate the individual plots if needed
+    # if log_likelihoods is not None:
+    #     print("\nPlotting log-likelihood progression...")
+    #     plot_loglikelihood(log_likelihoods, "Student-T Mixture Model: Log-Likelihood Evolution")
+    # print("\nPlotting clustering results...")
+    # plot_stmm_results(samples, components, mu_hat, Sigma_hat, dof_hat, pi_hat) 
