@@ -191,7 +191,7 @@ def vectorized_stmm_optimization(samples, K, max_iter=100, init_dof=10.0):
     samples_tensor = torch.from_numpy(samples).to(torch.float64)
     
     # Initialize and run vectorized STMM with the same precision
-    model = STMMVectorized(p=D, g=K, v=init_dof, tune_v=False)
+    model = STMMVectorized(p=D, g=K, v=init_dof, tune_v=True)
     
     # Fit the model
     log_likelihoods = model.fit(samples_tensor, num_iters=max_iter)
