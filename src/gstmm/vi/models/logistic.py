@@ -97,8 +97,14 @@ class BayesianLogisticRegression(BayesianModel):
         # Compute gradient
         fn_grad = jax.grad(fn)(params)
         
-        # Compute diagonal of the Hessian
-        # For logistic regression, this is the second derivative
-        fn_hessian_diag = jax.vmap(lambda i: jax.grad(jax.grad(lambda p: fn(p)))(params)[i])(jnp.arange(len(params)))
+        # Compute diagonal of the Hessian using JAX's jacfwd and jacrev
+        # This avoids the need for explicit loops while ensuring we get scalar gradients
+        def grad_function(p):
+            return jax.grad(fn)(p)
+        
+        # Compute the Jacobian of the gradient function
+        # The diagonal of this Jacobian is the diagonal of the Hessian
+        hessian = jax.jacfwd(grad_function)(params)
+        fn_hessian_diag = jnp.diag(hessian)
         
         return fn_val, fn_grad, fn_hessian_diag
