@@ -93,7 +93,7 @@ class NaturalGradientVI:
         
         return updated_params
     
-    def fit(self, data, n_epochs=100, batch_size=None, beta=0.01, verbose=True):
+    def fit(self, data, n_epochs=100, batch_size=None, beta=0.01, verbose=True, check_nan=True):
         """
         Fit the variational distribution to approximate the posterior
         
@@ -103,6 +103,7 @@ class NaturalGradientVI:
             batch_size: Mini-batch size (None for full batch)
             beta: Step size for natural gradient
             verbose: Whether to print progress
+            check_nan: Whether to check for NaN values in ELBO and raise an error
             
         Returns:
             List of ELBO values during training
@@ -140,6 +141,14 @@ class NaturalGradientVI:
             if epoch % 10 == 0 or epoch == n_epochs - 1:
                 elbo = self.compute_elbo(data)
                 elbo_values.append(float(elbo))
+                
+                # Check for NaN values
+                if check_nan and (jnp.isnan(elbo) or jnp.isinf(elbo)):
+                    raise ValueError(
+                        f"ELBO became {elbo} at epoch {epoch+1}. "
+                        f"Try reducing the learning rate (beta) or increasing the batch size. "
+                        f"Current beta={beta}, batch_size={batch_size}"
+                    )
                 
                 if verbose:
                     print(f"Epoch {epoch+1}/{n_epochs}, ELBO: {elbo:.4f}, "

@@ -78,6 +78,19 @@ class BayesianLogisticRegression(BayesianModel):
         x_batch, y_batch = data_batch
         return -self.log_likelihood(params, (x_batch, y_batch))
     
+    def check_numerical_stability(self, value, name):
+        """Check a value for numerical stability issues and raise informative error"""
+        if jnp.any(jnp.isnan(value)):
+            raise ValueError(f"NaN detected in {name}. Try reducing learning rate or increasing regularization.")
+        if jnp.any(jnp.isinf(value)):
+            raise ValueError(f"Inf detected in {name}. Try reducing learning rate or clipping values.")
+        
+        # Check for extremely large values
+        if jnp.any(jnp.abs(value) > 1e6):
+            print(f"Warning: Very large values detected in {name}. Potential numerical stability issues.")
+            
+        return value
+    
     def compute_fn_with_derivatives(self, params, data_batch):
         """
         Compute fn(z) and its exact derivatives for natural gradient updates
@@ -93,9 +106,11 @@ class BayesianLogisticRegression(BayesianModel):
         
         # Compute value
         fn_val = fn(params)
+        self.check_numerical_stability(fn_val, "fn_val")
         
         # Compute gradient
         fn_grad = jax.grad(fn)(params)
+        self.check_numerical_stability(fn_grad, "fn_grad")
         
         # Compute diagonal of the Hessian using JAX's jacfwd and jacrev
         # This avoids the need for explicit loops while ensuring we get scalar gradients
@@ -104,7 +119,14 @@ class BayesianLogisticRegression(BayesianModel):
         
         # Compute the Jacobian of the gradient function
         # The diagonal of this Jacobian is the diagonal of the Hessian
-        hessian = jax.jacfwd(grad_function)(params)
-        fn_hessian_diag = jnp.diag(hessian)
+        try:
+            hessian = jax.jacfwd(grad_function)(params)
+            fn_hessian_diag = jnp.diag(hessian)
+            self.check_numerical_stability(fn_hessian_diag, "fn_hessian_diag")
+        except Exception as e:
+            print(f"Error computing Hessian: {e}")
+            # Fallback to a simpler diagonal approximation
+            print("Using fallback Hessian approximation")
+            fn_hessian_diag = jnp.ones_like(params) * 0.1
         
         return fn_val, fn_grad, fn_hessian_diag
