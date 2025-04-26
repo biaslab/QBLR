@@ -1,14 +1,125 @@
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
 import jax.random as jr
+import os
+import json
+import argparse
+import datetime
+import time
+from pathlib import Path
 
 from gstmm.vi.models.logistic import BayesianLogisticRegression
 from gstmm.vi.vi_distributions import StudentTDistribution
 from gstmm.vi.natgrad import NaturalGradientVI
 
 
+# Create necessary directories
+def ensure_dir(directory):
+    """Create directory if it doesn't exist"""
+    Path(directory).mkdir(parents=True, exist_ok=True)
 
-def visualize_high_dim_data(vi, dataset, dataset_name, reduction_method="t-SNE"):
+
+# Default configuration
+DEFAULT_CONFIG = {
+    "synthetic": {
+        "prior_a0": 3.0,
+        "n_epochs": 300,
+        "batch_size": 32,
+        "beta": 0.01,
+        "reduction_method": "PCA"
+    },
+    "breast_cancer": {
+        "prior_a0": 3.0,
+        "n_epochs": 300,
+        "batch_size": 64,
+        "beta": 0.00005,
+        "reduction_method": "t-SNE"
+    },
+    "sonar": {
+        "prior_a0": 3.0,
+        "n_epochs": 500,
+        "batch_size": 20,
+        "beta": 0.0005,
+        "reduction_method": "UMAP"
+    }
+}
+
+
+def save_config(config, run_dir):
+    """Save configuration to a file in the run directory"""
+    config_path = os.path.join(run_dir, "config.json")
+    with open(config_path, "w") as f:
+        json.dump(config, f, indent=4)
+
+
+def load_config(config_path):
+    """Load configuration from a JSON file"""
+    if not os.path.exists(config_path):
+        print(f"Config file {config_path} not found, using default config")
+        return DEFAULT_CONFIG
+    
+    try:
+        with open(config_path, "r") as f:
+            return json.load(f)
+    except Exception as e:
+        print(f"Error loading config file: {e}")
+        print("Using default config")
+        return DEFAULT_CONFIG
+
+
+def setup_run(dataset_name, config=None):
+    """
+    Set up a new experimental run with directories and logging
+    
+    Args:
+        dataset_name: Name of the dataset
+        config: Optional configuration dict
+        
+    Returns:
+        run_dir: Directory for this run
+        config: Configuration for this run
+        log_file: Path to log file
+    """
+    # Create timestamp for the run
+    timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    run_id = f"{dataset_name}_{timestamp}"
+    
+    # Create run directory
+    results_dir = "results"
+    ensure_dir(results_dir)
+    
+    run_dir = os.path.join(results_dir, run_id)
+    ensure_dir(run_dir)
+    
+    # Create subdirectories
+    plots_dir = os.path.join(run_dir, "plots")
+    ensure_dir(plots_dir)
+    
+    # Set up logging
+    log_file = os.path.join(run_dir, "run.log")
+    
+    # Get configuration
+    if config is None:
+        config = DEFAULT_CONFIG.get(dataset_name, DEFAULT_CONFIG["synthetic"])
+    
+    # Save configuration
+    save_config({dataset_name: config}, run_dir)
+    
+    return run_dir, config, log_file
+
+
+def log_message(log_file, message):
+    """Log a message to both console and log file"""
+    timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    log_entry = f"[{timestamp}] {message}"
+    
+    print(log_entry)
+    
+    with open(log_file, "a") as f:
+        f.write(log_entry + "\n")
+
+
+def visualize_high_dim_data(vi, dataset, dataset_name, reduction_method="t-SNE", plots_dir="."):
     """
     Create visualizations for high-dimensional datasets
     
@@ -17,6 +128,7 @@ def visualize_high_dim_data(vi, dataset, dataset_name, reduction_method="t-SNE")
         dataset: Dataset tuple (x_train, y_train, x_test, y_test)
         dataset_name: Name of the dataset
         reduction_method: Dimensionality reduction method ('PCA', 't-SNE', or 'UMAP')
+        plots_dir: Directory to save plots
     """
     x_train, y_train, x_test, y_test = dataset
     import matplotlib.pyplot as plt
@@ -66,9 +178,9 @@ def visualize_high_dim_data(vi, dataset, dataset_name, reduction_method="t-SNE")
     elif reduction_method == 'UMAP':
         # Try to use UMAP if available
         # Correct UMAP import
-        import umap
-        reducer = umap.UMAP(n_neighbors=min(15, len(x_train)//5), 
-                                  min_dist=0.1, random_state=42)
+        import umap.umap_ as umap_module
+        reducer = umap_module.UMAP(n_neighbors=min(15, len(x_train)//5), 
+                          min_dist=0.1, random_state=42)
         print("Computing UMAP embedding...")
         embedded = reducer.fit_transform(all_data)
         title_prefix = "UMAP"
@@ -195,7 +307,7 @@ def visualize_high_dim_data(vi, dataset, dataset_name, reduction_method="t-SNE")
     plt.title('Prediction Uncertainty vs Probability')
     
     plt.tight_layout()
-    plt.savefig(f"blr_viz_{dataset_name}_{reduction_method}.png")
+    plt.savefig(os.path.join(plots_dir, f"blr_viz_{dataset_name}_{reduction_method}.png"))
     plt.close()
     
     # Create a second figure for correlation matrix between top features
@@ -231,34 +343,51 @@ def visualize_high_dim_data(vi, dataset, dataset_name, reduction_method="t-SNE")
                         color="white" if abs(corr_matrix[i, j]) > 0.5 else "black")
         
         plt.tight_layout()
-        plt.savefig(f"blr_corr_{dataset_name}.png")
+        plt.savefig(os.path.join(plots_dir, f"blr_corr_{dataset_name}.png"))
         plt.close()
 
 
-def run_blr_student_t_example(dataset, prior_a0=3.0, n_epochs=500, batch_size=32, beta=0.01, dataset_name="synthetic", reduction_method="t-SNE"):
+def run_blr_student_t_example(dataset, run_dir, config, log_file):
     """
     Run Bayesian Logistic Regression with Student's t approximation using 
     natural gradient variational inference
     
     Args:
         dataset: Tuple of (x_train, y_train, x_test, y_test)
-        prior_a0: Shape parameter for Student's t prior
-        n_epochs: Number of training epochs
-        batch_size: Mini-batch size
-        beta: Step size for natural gradient updates
-        dataset_name: Name of the dataset
-        reduction_method: Method for dimensionality reduction ('PCA', 't-SNE', 'UMAP')
+        run_dir: Directory to save results
+        config: Configuration dictionary with hyperparameters
+        log_file: Path to log file
         
     Returns:
         model: Trained BayesianLogisticRegression model
         vi: NaturalGradientVI instance
         elbo_values: ELBO values during training
+        metrics: Dictionary of evaluation metrics
     """
     x_train, y_train, x_test, y_test = dataset
+    plots_dir = os.path.join(run_dir, "plots")
+    
+    # Extract hyperparameters from config
+    prior_a0 = config.get("prior_a0", 3.0)
+    n_epochs = config.get("n_epochs", 500)
+    batch_size = config.get("batch_size", 32)
+    beta = config.get("beta", 0.01)
+    reduction_method = config.get("reduction_method", "t-SNE")
+    dataset_name = config.get("dataset_name", "unknown")
+    
+    # Log hyperparameters
+    log_message(log_file, f"Starting experiment with hyperparameters:")
+    log_message(log_file, f"  prior_a0: {prior_a0}")
+    log_message(log_file, f"  n_epochs: {n_epochs}")
+    log_message(log_file, f"  batch_size: {batch_size}")
+    log_message(log_file, f"  beta: {beta}")
+    log_message(log_file, f"  reduction_method: {reduction_method}")
     
     # Get dimensions
     n_features = x_train.shape[1]
     param_dim = n_features + 1  # weights + bias
+    
+    log_message(log_file, f"Dataset has {n_features} features, {x_train.shape[0]} training samples")
     
     # Initialize model and variational distribution
     model = BayesianLogisticRegression(input_dim=n_features, prior_a0=prior_a0)
@@ -267,7 +396,11 @@ def run_blr_student_t_example(dataset, prior_a0=3.0, n_epochs=500, batch_size=32
     # Initialize natural gradient VI
     vi = NaturalGradientVI(model, var_dist)
     
+    # Start timing
+    start_time = time.time()
+    
     # Train model
+    log_message(log_file, "Starting training...")
     elbo_values = vi.fit(
         (x_train, y_train),
         n_epochs=n_epochs,
@@ -276,22 +409,43 @@ def run_blr_student_t_example(dataset, prior_a0=3.0, n_epochs=500, batch_size=32
         verbose=True
     )
     
+    # End timing
+    training_time = time.time() - start_time
+    log_message(log_file, f"Training completed in {training_time:.2f} seconds")
+    
     # Evaluate on test set
     y_pred_mean, y_pred_std = vi.predict(x_test)
     
     # Compute accuracy
     y_pred_class = (y_pred_mean > 0.5).astype(int)
-    accuracy = jnp.mean(y_pred_class == y_test)
+    accuracy = float(jnp.mean(y_pred_class == y_test))
     
-    print(f"Test accuracy: {accuracy:.4f}")
+    log_message(log_file, f"Test accuracy: {accuracy:.4f}")
     
     # Get final variational parameters
     var_params = var_dist.get_params()
-    print(f"Final shape parameter a: {var_params['a']:.4f}")
+    log_message(log_file, f"Final shape parameter a: {var_params['a']:.4f}")
+    log_message(log_file, f"Final ELBO: {elbo_values[-1]:.4f}")
+    
+    # Save metrics
+    metrics = {
+        "accuracy": accuracy,
+        "final_elbo": float(elbo_values[-1]),
+        "shape_parameter": float(var_params['a']),
+        "training_time": training_time,
+        "n_features": n_features,
+        "n_train_samples": x_train.shape[0],
+        "n_test_samples": x_test.shape[0]
+    }
+    
+    # Save metrics to file
+    metrics_path = os.path.join(run_dir, "metrics.json")
+    with open(metrics_path, "w") as f:
+        json.dump(metrics, f, indent=4)
     
     # Plot ELBO curve
-    plt.figure(figsize=(10, 4))
-    plt.subplot(1, 2, 1)
+    plt.figure(figsize=(10, 6))
+    
     # Create x values that match the ELBO collection points
     elbo_epochs = list(range(0, n_epochs, 10))
     if (n_epochs - 1) % 10 != 0:  # Add final epoch if it's not already included
@@ -300,10 +454,13 @@ def run_blr_student_t_example(dataset, prior_a0=3.0, n_epochs=500, batch_size=32
     plt.xlabel('Epoch')
     plt.ylabel('ELBO')
     plt.title('ELBO during training')
+    plt.grid(True, alpha=0.3)
+    plt.savefig(os.path.join(plots_dir, f"elbo_curve_{dataset_name}.png"))
+    plt.close()
     
     # Plot data and decision boundary (for 2D data)
     if n_features == 2:
-        plt.subplot(1, 2, 2)
+        plt.figure(figsize=(10, 8))
         
         # Create a mesh grid
         h = 0.05
@@ -326,15 +483,18 @@ def run_blr_student_t_example(dataset, prior_a0=3.0, n_epochs=500, batch_size=32
         plt.xlabel('Feature 1')
         plt.ylabel('Feature 2')
         plt.title('Data and Decision Boundary')
+        plt.colorbar(label='Probability')
+        
+        plt.tight_layout()
+        plt.savefig(os.path.join(plots_dir, f"decision_boundary_{dataset_name}.png"))
+        plt.close()
     else:
         # For high-dimensional data, create additional visualizations
-        visualize_high_dim_data(vi, dataset, dataset_name, reduction_method)
-        
-    plt.tight_layout()
-    plt.savefig(f"blr_student_t_{dataset_name}.png")
-    plt.close()
+        log_message(log_file, f"Generating visualizations with {reduction_method}...")
+        visualize_high_dim_data(vi, dataset, dataset_name, reduction_method, plots_dir)
     
-    return model, vi, elbo_values
+    return model, vi, elbo_values, metrics
+
 
 def load_dataset(rng: jr.PRNGKey, dataset_name="synthetic"):
     """
@@ -431,87 +591,110 @@ def load_dataset(rng: jr.PRNGKey, dataset_name="synthetic"):
         raise ValueError(f"Unknown dataset: {dataset_name}")
 
 
+def parse_args():
+    """Parse command line arguments"""
+    parser = argparse.ArgumentParser(description="Run Bayesian Logistic Regression experiment")
+    
+    # Required arguments
+    parser.add_argument("--dataset", type=str, default="synthetic",
+                        choices=["synthetic", "breast_cancer", "sonar"],
+                        help="Dataset to use (default: synthetic)")
+    
+    # Optional arguments
+    parser.add_argument("--config", type=str, default=None,
+                        help="Path to config file (default: None, use default config)")
+    parser.add_argument("--epochs", type=int, default=None,
+                        help="Number of epochs (overrides config)")
+    parser.add_argument("--batch_size", type=int, default=None,
+                        help="Batch size (overrides config)")
+    parser.add_argument("--beta", type=float, default=None,
+                        help="Learning rate (overrides config)")
+    parser.add_argument("--reduction", type=str, default=None,
+                        choices=["PCA", "t-SNE", "UMAP"],
+                        help="Dimensionality reduction method (overrides config)")
+    parser.add_argument("--seed", type=int, default=42,
+                        help="Random seed (default: 42)")
+    
+    return parser.parse_args()
+
+
 def main():
     """Main function to run the experiment"""
+    # Parse arguments
+    args = parse_args()
+    
     # Set random seed for reproducibility
-    # jr.seed(42) # Removed: Use PRNGKey instead
-    key = jr.PRNGKey(42)
+    key = jr.PRNGKey(args.seed)
     
     print("Running Bayesian Logistic Regression with Student's t approximation")
     print("Using natural gradient variational inference from Lin et al.")
     
     # Load dataset
-    dataset_name = "breast_cancer"  # Change to "breast_cancer" or "sonar" if desired
+    dataset_name = args.dataset
     print(f"Loading {dataset_name} dataset...")
     key, subkey = jr.split(key)
     dataset = load_dataset(subkey, dataset_name)
     
-    # Set hyperparameters based on dataset
-    if dataset_name == "synthetic":
-        prior_a0 = 3.0
-        n_epochs = 300
-        batch_size = 32
-        beta = 0.01  # Learning rate
-    elif dataset_name == "breast_cancer":
-        prior_a0 = 3.0
-        n_epochs = 300  # Reduce epochs to avoid overfitting
-        batch_size = 64  # Larger batch size for more stable gradients
-        beta = 0.00005  # Much smaller learning rate for stability (10x smaller)
-    elif dataset_name == "sonar":
-        prior_a0 = 3.0
-        n_epochs = 500
-        batch_size = 20  # Larger batch size for stability
-        beta = 0.0005   # Much smaller learning rate for stability
+    # Set up the run
+    if args.config:
+        config_file = args.config
+        config = load_config(config_file)
+        dataset_config = config.get(dataset_name, DEFAULT_CONFIG[dataset_name])
     else:
-        # Default values
-        prior_a0 = 3.0
-        n_epochs = 300
-        batch_size = 32
-        beta = 0.01
+        dataset_config = DEFAULT_CONFIG[dataset_name]
     
-    # Run experiment
-    print("Running experiment...")
-    print(f"Using hyperparameters: prior_a0={prior_a0}, n_epochs={n_epochs}, batch_size={batch_size}, beta={beta}")
+    # Override config with command line arguments if provided
+    if args.epochs is not None:
+        dataset_config["n_epochs"] = args.epochs
+    if args.batch_size is not None:
+        dataset_config["batch_size"] = args.batch_size
+    if args.beta is not None:
+        dataset_config["beta"] = args.beta
+    if args.reduction is not None:
+        dataset_config["reduction_method"] = args.reduction
+    
+    # Add dataset name to config
+    dataset_config["dataset_name"] = dataset_name
+    
+    # Set up the run
+    run_dir, updated_config, log_file = setup_run(dataset_name, dataset_config)
     
     try:
-        # First run with t-SNE visualization (default)
-        print("\n=== Running with t-SNE visualization ===")
-        model, vi, elbo_values = run_blr_student_t_example(
-            dataset,
-            prior_a0=prior_a0,
-            n_epochs=n_epochs,
-            batch_size=batch_size,
-            beta=beta,
-            dataset_name=dataset_name,
-            reduction_method="t-SNE"
+        # Run the experiment
+        model, vi, elbo_values, metrics = run_blr_student_t_example(
+            dataset, run_dir, updated_config, log_file
         )
         
-        # Also generate PCA visualization
-        print("\n=== Generating PCA visualization ===")
-        visualize_high_dim_data(vi, dataset, dataset_name, reduction_method="PCA")
+        # Also generate other visualizations if not the default
+        if updated_config["reduction_method"] != "PCA":
+            log_message(log_file, "Generating PCA visualization...")
+            visualize_high_dim_data(vi, dataset, dataset_name, "PCA", os.path.join(run_dir, "plots"))
         
-        # Generate UMAP visualization
-        print("\n=== Generating UMAP visualization ===")
-        visualize_high_dim_data(vi, dataset, dataset_name, reduction_method="UMAP")
+        if updated_config["reduction_method"] != "t-SNE":
+            log_message(log_file, "Generating t-SNE visualization...")
+            visualize_high_dim_data(vi, dataset, dataset_name, "t-SNE", os.path.join(run_dir, "plots"))
         
-        # Print final ELBO
-        print(f"Final ELBO: {elbo_values[-1]:.4f}")
-        
-        # Print shape parameter
-        a = vi.variational_dist.a
-        print(f"Final shape parameter a: {a:.4f}")
+        if updated_config["reduction_method"] != "UMAP":
+            try:
+                log_message(log_file, "Generating UMAP visualization...")
+                visualize_high_dim_data(vi, dataset, dataset_name, "UMAP", os.path.join(run_dir, "plots"))
+            except ImportError:
+                log_message(log_file, "UMAP not available, skipping UMAP visualization")
         
         # Print feature importance
         weights = jnp.abs(vi.variational_dist.mu[:-1])  # Exclude bias
         top_indices = jnp.argsort(weights)[-5:]  # Top 5 features
-        print("\nTop 5 most important features (by weight magnitude):")
+        log_message(log_file, "Top 5 most important features (by weight magnitude):")
         for i, idx in enumerate(top_indices[::-1]):
-            print(f"  Feature {idx}: {weights[idx]:.4f}")
+            log_message(log_file, f"  Feature {idx}: {weights[idx]:.4f}")
         
-        print("\nExperiment completed successfully!")
-    except ValueError as e:
-        print(f"Experiment failed: {e}")
-        print("Try adjusting hyperparameters (reduce beta or increase batch size)")
+        log_message(log_file, "Experiment completed successfully!")
+        log_message(log_file, f"Results saved to: {run_dir}")
+        
+    except Exception as e:
+        log_message(log_file, f"Experiment failed: {e}")
+        log_message(log_file, "Try adjusting hyperparameters (reduce beta or increase batch size)")
+        raise e
 
 
 if __name__ == "__main__":
