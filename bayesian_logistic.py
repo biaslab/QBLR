@@ -7,6 +7,7 @@ import argparse
 import datetime
 import time
 from pathlib import Path
+import numpy as np
 
 from gstmm.vi.models.logistic import BayesianLogisticRegression
 from gstmm.vi.vi_distributions import StudentTDistribution
@@ -322,7 +323,6 @@ def visualize_high_dim_data(vi, dataset, dataset_name, reduction_method="t-SNE",
         top_features = x_train[:, top_indices]
         
         # Compute correlation matrix
-        import numpy as np
         corr_matrix = np.corrcoef(top_features, rowvar=False)
         
         # Plot correlation matrix
@@ -496,48 +496,63 @@ def run_blr_student_t_example(dataset, run_dir, config, log_file):
     return model, vi, elbo_values, metrics
 
 
-def load_dataset(rng: jr.PRNGKey, dataset_name="synthetic"):
+def load_dataset(rng_key: jr.PRNGKey, dataset_name="synthetic"):
     """
     Load a dataset for Bayesian logistic regression
-    
+
     Args:
-        rng: JAX PRNG key for reproducibility
+        rng_key: JAX PRNG key for reproducibility. Note: For synthetic data,
+                 we derive a NumPy seed from this for consistent splitting.
         dataset_name: Name of the dataset ('synthetic', 'breast_cancer', or 'sonar')
-        
+
     Returns:
-        Dataset tuple (x_train, y_train, x_test, y_test)
+        Dataset tuple (x_train, y_train, x_test, y_test) as JAX arrays.
     """
     if dataset_name == "synthetic":
-        # Generate synthetic 2D dataset for visualization
         n_samples = 200
-        # rng = jr.PRNGKey(42) # Removed: Use passed key
-        
-        # Generate class centers
-        rng, key1, key2 = jr.split(rng, 3)
+
+        # Generate centers using JAX RNG
+        rng_key, key1, key2 = jr.split(rng_key, 3)
         center1 = jr.normal(key1, (2,)) * 2
         center2 = jr.normal(key2, (2,)) * 2
-        
-        # Generate samples from each class
-        rng, key1, key2 = jr.split(rng, 3)
+
+        # Generate samples using JAX RNG
+        rng_key, key1, key2 = jr.split(rng_key, 3)
         x1 = jr.normal(key1, (n_samples // 2, 2)) + center1
         x2 = jr.normal(key2, (n_samples // 2, 2)) + center2
-        
-        # Combine samples and create labels
+
         x = jnp.vstack([x1, x2])
         y = jnp.hstack([jnp.zeros(n_samples // 2), jnp.ones(n_samples // 2)])
+
+        # --- Use NumPy for shuffling for consistency with baseline --- 
+        # Derive a seed integer from the JAX key for NumPy's RNG
+        # WARNING: This is a simple way, might not be cryptographically secure
+        # if that matters, but fine for reproducibility.
+        seed_int = int(jr.randint(rng_key, (), 0, 2**31 -1)) # Generate a seed integer
+        np_rng = np.random.default_rng(seed_int)
         
-        # Shuffle the data
-        rng, key = jr.split(rng)
-        perm = jr.permutation(key, n_samples)
-        x, y = x[perm], y[perm]
+        # Convert to NumPy for shuffling
+        x_np = np.array(x)
+        y_np = np.array(y)
         
-        # Split into train/test
+        # Shuffle using NumPy RNG
+        perm = np_rng.permutation(n_samples)
+        x_np, y_np = x_np[perm], y_np[perm]
+
+        # Standardize (using sklearn for simplicity here, or implement with JAX)
+        # Need to import StandardScaler if not already done globally
+        from sklearn.preprocessing import StandardScaler
+        scaler = StandardScaler()
+        x_np = scaler.fit_transform(x_np)
+        
+        # Split
         train_size = int(0.8 * n_samples)
-        x_train, x_test = x[:train_size], x[train_size:]
-        y_train, y_test = y[:train_size], y[train_size:]
+        x_train_np, x_test_np = x_np[:train_size], x_np[train_size:]
+        y_train_np, y_test_np = y_np[:train_size], y_np[train_size:]
         
-        return x_train, y_train, x_test, y_test
-        
+        # Convert back to JAX arrays
+        return jnp.array(x_train_np), jnp.array(y_train_np), jnp.array(x_test_np), jnp.array(y_test_np)
+
     elif dataset_name == "breast_cancer":
         # Load breast cancer dataset (requires scikit-learn)
         from sklearn.datasets import load_breast_cancer
@@ -555,7 +570,6 @@ def load_dataset(rng: jr.PRNGKey, dataset_name="synthetic"):
         x = scaler.fit_transform(x)
         
         # 2. Clip values to prevent extreme values
-        import numpy as np
         x = np.clip(x, -5, 5)
         
         # Split into train/test

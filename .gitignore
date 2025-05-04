@@ -9,6 +9,7 @@ pymanopt
 results/*
 VB-MixEF
 derivations_khan_vadam
+results_baseline
 
 # Virtual environments
 .venv
