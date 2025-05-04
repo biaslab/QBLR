@@ -5,9 +5,9 @@ build/
 dist/
 wheels/
 *.egg-info
-pymanopt/*
+pymanopt
 results/*
-VB-MixEF/*
+VB-MixEF
 
 # Virtual environments
 .venv
