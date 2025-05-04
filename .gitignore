@@ -7,6 +7,7 @@ wheels/
 *.egg-info
 pymanopt/*
 results/*
+VB-MixEF/*
 
 # Virtual environments
 .venv
