@@ -1,0 +1,94 @@
+# Bayesian Logistic Regression with Student's t Approximation
+
+This repository implements Bayesian Logistic Regression using Student's t variational approximation and natural gradient variational inference, based on the work of Lin et al.
+
+## Installation
+
+[Add installation instructions here]
+
+## Usage
+
+The Bayesian Logistic Regression can be run with different datasets and configurations:
+
+### Basic Usage
+
+1. **Default run with synthetic data**:
+```bash
+python bayesian_logistic.py
+```
+
+2. **With specific dataset**:
+```bash
+python bayesian_logistic.py --dataset breast_cancer
+```
+or
+```bash
+python bayesian_logistic.py --dataset sonar
+```
+
+3. **With custom parameters**:
+```bash
+python bayesian_logistic.py --dataset breast_cancer --epochs 500 --batch_size 64 --beta 0.00005
+```
+
+4. **With custom config file**:
+```bash
+python bayesian_logistic.py --dataset breast_cancer --config path/to/config.json
+```
+
+### Command Line Arguments
+
+- `--dataset`: Choose between "synthetic", "breast_cancer", or "sonar" (default: synthetic)
+- `--config`: Path to a custom config file
+- `--epochs`: Number of training epochs
+- `--batch_size`: Batch size for training
+- `--beta`: Learning rate
+- `--reduction`: Dimensionality reduction method for visualization ("PCA", "t-SNE", or "UMAP")
+- `--seed`: Random seed for reproducibility (default: 42)
+
+### Default Configurations
+
+The default configurations for each dataset are:
+
+```python
+DEFAULT_CONFIG = {
+    "synthetic": {
+        "prior_a0": 3.0,
+        "n_epochs": 300,
+        "batch_size": 32,
+        "beta": 0.01,
+        "reduction_method": "PCA"
+    },
+    "breast_cancer": {
+        "prior_a0": 3.0,
+        "n_epochs": 300,
+        "batch_size": 64,
+        "beta": 0.00005,
+        "reduction_method": "t-SNE"
+    },
+    "sonar": {
+        "prior_a0": 3.0,
+        "n_epochs": 500,
+        "batch_size": 20,
+        "beta": 0.0005,
+        "reduction_method": "UMAP"
+    }
+}
+```
+
+### Output
+
+The results will be saved in a timestamped directory under `results/` with:
+- Training metrics in `metrics.json`
+- ELBO curve plot
+- Decision boundary plot (for 2D data)
+- Feature importance visualizations
+- Correlation matrix plot
+- Log file with training progress
+
+## Best results for each algo
+
+Lin's method:
+
+
+python bayesian_logistic.py --dataset sonar --beta 0.0009 --batch_size 256

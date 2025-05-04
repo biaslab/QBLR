@@ -8,6 +8,7 @@ wheels/
 pymanopt
 results/*
 VB-MixEF
+derivations_khan_vadam
 
 # Virtual environments
 .venv
