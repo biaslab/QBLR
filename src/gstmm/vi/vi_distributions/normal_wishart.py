@@ -95,7 +95,7 @@ class NormalWishartDistribution(VariationalDistribution):
     # ------------------------------------------------------------------
     # QNG‑specific helpers ---------------------------------------------
     # ------------------------------------------------------------------
-    def compute_update_targets(self, fn_grad, fn_hess, N, mu_sample, Lambda_sample,
+    def compute_update_targets(self, fn, fn_grad, fn_hess, N, mu_sample, Lambda_sample,
                                *, stability_eps: float = 1e-6):
         """Given stochastic gradients wrt *latent* variables (from the model),
         construct the target expectation‑parameter values (θ*) that define the
@@ -104,48 +104,66 @@ class NormalWishartDistribution(VariationalDistribution):
 
         Parameters
         ----------
+        fn       : function −log p(x|z)
         fn_grad  : gradient of −log p(x|z) at the sample (∂/∂z)
-        fn_hess  : diag Hessian  (we only need its trace in NW)
+        fn_hess  : Hessian (we need the full matrix)
         N        : full dataset size (for minibatch scaling)
         mu_sample, Lambda_sample : one MC draw from q.
         """
-        d = self.dim
-        # ----- 1. data fit contributions (place‑holders: user must supply) -----
-        g_mu_data, g_kappa_data, g_Psi_data, g_nu_data = fn_grad  # TODO adjust unpacking
-        # The caller (NaturalGradientVI) should produce g_mu_data … g_nu_data
-        # already; here we only add *prior* terms per Eqs.(3a–3d).
-
-        mu, Psi, kappa, nu = self.mu, self.Psi, self.kappa, self.nu
-
-        # ----- 2. add prior terms ---------------------------------------------
-        g_mu = g_mu_data - nu * Psi @ mu
-        g_kappa = g_kappa_data - 0.5 * d * (kappa - 1) / kappa
-        g_Psi = g_Psi_data + 0.5 * nu * (jnp.linalg.inv(Psi) - mu[:, None] @ mu[None, :])
-        trigamma_d = jax.scipy.special.polygamma(1, nu/2.0)  # scalar for d=1; use multi‑var??
-        g_nu = g_nu_data + 0.5 * d - 0.5 * mu @ (Psi @ mu) - 0.25 * (nu - d - 1) * trigamma_d
-
-        # ----- 3. chain‑rule -> expect. params --------------------------------
-        # θ3 first (Eq. 10a)
-        g_theta3 = -(kappa ** 2) / d * g_kappa
-        # θ1 (Eq. 10b)
-        g_theta1 = (Psi.T @ g_mu) / nu - 2 * mu * g_theta3
-        # θ4 (Eq. 10c)
-        denom = d - 0.5 * nu * trigamma_d
-        g_theta4 = (jnp.trace(Psi @ g_Psi) - nu * g_nu) / denom
-        # θ2 (Eq. 10d)
-        g_theta2 = (g_Psi - nu * jnp.outer(g_theta1, mu) - nu * g_theta3 * jnp.outer(mu, mu) - g_theta4 * jnp.linalg.inv(Psi)) / nu
-
-        # Package as dict so NaturalGradientVI can tree‑map mean over samples.
-        return {
-            'target_theta1': g_theta1,  # actually gradient; NaturalGradientVI linearly interpolates
-            'target_theta2': g_theta2,
-            'target_theta3': g_theta3,
-            'target_theta4': g_theta4,
-        }
+        raise NotImplementedError("Not implemented")
     
-    def projection_on_horizontal_space(self, g_theta1, g_theta2, g_theta3, g_theta4):
-        """Project g_theta onto the horizontal space."""
-        raise NotImplementedError("Projection on horizontal space not implemented for NormalWishartDistribution")
+    def projection_on_horizontal_space(
+        self,
+        g_theta1: jnp.ndarray,
+        g_theta2: jnp.ndarray,
+        g_theta3: float,
+        g_theta4: float,
+        *,
+        eps: float = 1e-12,
+    ):
+        """
+        Orthogonally project the natural gradient (gθ₁ … gθ₄) onto the
+        horizontal sub‑space.  All inner products are accumulated in
+        float64 to avoid float32 round‑off.
+        """
+        # λ‑coordinates at the current point
+        lam1, lam2, lam3, lam4 = self.standard_to_natural_parameters(
+            self.mu, self.Psi, self.kappa, self.nu
+        )
+
+        # promote to f64 just for the scalar contractions
+        lam1_f64 = lam1.astype(jnp.float64)
+        lam2_f64 = lam2.astype(jnp.float64)
+        lam3_f64 = jnp.asarray(lam3, dtype=jnp.float64)
+
+        g1_f64   = g_theta1.astype(jnp.float64)
+        g2_f64   = g_theta2.astype(jnp.float64)
+        g3_f64   = jnp.asarray(g_theta3, dtype=jnp.float64)
+
+        num = (
+            jnp.dot(g1_f64,  lam1_f64)
+            - jnp.sum(g2_f64 * lam2_f64)
+            + g3_f64 * lam3_f64
+        )
+        den = (
+            jnp.dot(lam1_f64, lam1_f64)
+            + jnp.sum(lam2_f64 * lam2_f64)
+            + lam3_f64 ** 2
+            + eps
+        )
+        c = num / den                      # float64 scalar
+
+        # back to original dtype
+        c = c.astype(g_theta1.dtype)
+
+        g1_h = g_theta1 - c * lam1
+        g2_h = g_theta2 + c * lam2         # sign because v₂ = −λ₂
+        g3_h = g_theta3 - c * lam3
+        g4_h = g_theta4                    # already horizontal
+
+        # keep symmetry
+        g2_h = 0.5 * (g2_h + g2_h.T)
+        return g1_h, g2_h, g3_h, g4_h
     
     def chain_rule_standard_to_expectation_parameters(self, g_mu, g_kappa, g_Psi, g_nu):
         """Chain rule from standard parameters to expectation parameters.
@@ -194,12 +212,75 @@ class NormalWishartDistribution(VariationalDistribution):
         return g_theta1, g_theta2, g_theta3, g_theta4
 
     def natural_to_standard_parameters(self, theta1, theta2, theta3, theta4):
-        """Map natural parameters to standard parameters."""
-        raise NotImplementedError("Natural to standard parameters not implemented for NormalWishartDistribution")
+        """Map natural parameters to standard parameters.
+        
+        Parameters
+        ----------
+        theta1 : array-like
+            First natural parameter
+        theta2 : array-like
+            Second natural parameter (matrix)
+        theta3 : float
+            Third natural parameter (scalar)
+        theta4 : float
+            Fourth natural parameter (scalar)
+            
+        Returns
+        -------
+        Tuple of (mu, Psi, kappa, nu) standard parameters
+        """
+        # Following the Julia implementation:
+        # (-(1/2) * η1/η3, cholinv(-2*η2 + (1/2)*η1*η1'/(η3)), -2*η3, length(η1) + 2*η4)
+        d = theta1.shape[0]  # dimensionality
+        
+        # Calculate mu
+        mu = -(1/2) * theta1 / theta3
+        
+        # Calculate Psi
+        kronecker_term = jnp.outer(theta1, theta1) / (2 * theta3)
+        Psi = jnp.linalg.inv(-2 * theta2 + kronecker_term)
+        
+        # Calculate kappa and nu
+        kappa = -2 * theta3
+        nu = d + 2 * theta4
+        
+        return mu, Psi, kappa, nu
     
     def standard_to_natural_parameters(self, mu, Psi, kappa, nu):
-        """Map standard parameters to natural parameters."""
-        raise NotImplementedError("Standard to natural parameters not implemented for NormalWishartDistribution")
+        """Map standard parameters to natural parameters.
+        
+        Parameters
+        ----------
+        mu : array-like
+            Mean vector
+        Psi : array-like
+            Scale matrix
+        kappa : float
+            Precision scaling
+        nu : float
+            Degrees of freedom
+            
+        Returns
+        -------
+        Tuple of (theta1, theta2, theta3, theta4) natural parameters
+        """
+        # Following the Julia implementation:
+        # (λ*μ, (-1/2)*(cholinv(S) + λ*μ*μ'), -λ/2, (ν-length(μ))/2)
+        d = mu.shape[0]  # dimensionality
+        
+        # Calculate theta1
+        theta1 = kappa * mu
+        
+        # Calculate theta2
+        Psi_inv = jnp.linalg.inv(Psi)
+        outer_term = kappa * jnp.outer(mu, mu)
+        theta2 = (-1/2) * (Psi_inv + outer_term)
+        
+        # Calculate theta3 and theta4
+        theta3 = -kappa / 2
+        theta4 = (nu - d) / 2
+        
+        return theta1, theta2, theta3, theta4
 
     def natural_gradient_update(self, avg_targets, beta):
         """Exponential‑family EMA step in expectation space then map back.

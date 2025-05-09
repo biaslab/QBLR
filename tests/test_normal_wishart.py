@@ -3,13 +3,10 @@ import jax
 import jax.numpy as jnp
 from jax import random
 from jax.scipy.special import digamma
+import numpy as np
 
 from gstmm.vi.vi_distributions.normal_wishart import NormalWishartDistribution
 
-
-# ----------------------------------------------------------------------------
-# Closed‑form expectations of sufficient statistics --------------------------
-# ----------------------------------------------------------------------------
 
 def normal_wishart_sufficient_expectations(mu, Psi, kappa, nu):
     """Return E_q[T(z,Λ)] as a *flattened* vector matching the order
@@ -33,10 +30,6 @@ def normal_wishart_sufficient_expectations(mu, Psi, kappa, nu):
         E_Lambda.reshape(-1),
         jnp.array([E_quad, E_logdet])
     ])
-
-# ----------------------------------------------------------------------------
-# Test -----------------------------------------------------------------------
-# ----------------------------------------------------------------------------
 
 @pytest.mark.parametrize("dim,samples", [(3, 6000), (4, 10000)])
 def test_sufficient_statistics_match_closed_form(dim, samples):
@@ -129,3 +122,58 @@ def test_sufficient_statistics_match_closed_form(dim, samples):
     # tight bound could be obtain from fisher information matrix
     tol = 90.0 / jnp.sqrt(samples)
     assert max_err < tol, f"max |Δ|={max_err:.3e}  tol={tol:.3e}"
+
+def test_natural_standard_parameter_conversion():
+    """Test that natural_to_standard_parameters and standard_to_natural_parameters are inverses."""
+    # Initialize with some values
+    dim = 3
+    dist = NormalWishartDistribution(dim=dim, seed=42)
+    
+    # Set some test parameters
+    mu = jnp.array([1.0, -0.5, 2.0])
+    Psi = jnp.array([
+        [2.0, 0.5, 0.3],
+        [0.5, 3.0, 0.2],
+        [0.3, 0.2, 1.5]
+    ])
+    kappa = 2.0
+    nu = 10.0
+    
+    # Convert to natural parameters
+    theta1, theta2, theta3, theta4 = dist.standard_to_natural_parameters(mu, Psi, kappa, nu)
+    
+    # Convert back to standard parameters
+    mu_restored, Psi_restored, kappa_restored, nu_restored = dist.natural_to_standard_parameters(
+        theta1, theta2, theta3, theta4
+    )
+    
+    # Check if the original and restored parameters are close
+    assert jnp.allclose(mu, mu_restored, rtol=1e-5), f"mu mismatch: {mu} vs {mu_restored}"
+    assert jnp.allclose(Psi, Psi_restored, rtol=1e-5), f"Psi mismatch: {Psi} vs {Psi_restored}"
+    assert jnp.isclose(kappa, kappa_restored, rtol=1e-5), f"kappa mismatch: {kappa} vs {kappa_restored}"
+    assert jnp.isclose(nu, nu_restored, rtol=1e-5), f"nu mismatch: {nu} vs {nu_restored}"
+    
+    # Now test the other direction
+    # Start with some natural parameters
+    theta1 = jnp.array([3.0, -1.0, 4.0])
+    theta2 = jnp.array([
+        [-2.0, 0.5, 0.1],
+        [0.5, -1.5, 0.2],
+        [0.1, 0.2, -2.5]
+    ])
+    theta3 = -5.0
+    theta4 = 3.5
+    
+    # Convert to standard parameters
+    mu, Psi, kappa, nu = dist.natural_to_standard_parameters(theta1, theta2, theta3, theta4)
+    
+    # Convert back to natural parameters
+    theta1_restored, theta2_restored, theta3_restored, theta4_restored = dist.standard_to_natural_parameters(
+        mu, Psi, kappa, nu
+    )
+    
+    # Check if the original and restored parameters are close
+    assert jnp.allclose(theta1, theta1_restored, rtol=1e-5), f"theta1 mismatch: {theta1} vs {theta1_restored}"
+    assert jnp.allclose(theta2, theta2_restored, rtol=1e-5), f"theta2 mismatch: {theta2} vs {theta2_restored}"
+    assert jnp.isclose(theta3, theta3_restored, rtol=1e-5), f"theta3 mismatch: {theta3} vs {theta3_restored}"
+    assert jnp.isclose(theta4, theta4_restored, rtol=1e-5), f"theta4 mismatch: {theta4} vs {theta4_restored}"
