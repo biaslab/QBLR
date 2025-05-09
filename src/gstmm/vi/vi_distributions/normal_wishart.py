@@ -127,7 +127,7 @@ class NormalWishartDistribution(VariationalDistribution):
         float64 to avoid float32 round‑off.
         """
         # λ‑coordinates at the current point
-        lam1, lam2, lam3, lam4 = self.standard_to_natural_parameters(
+        lam1, lam2, lam3, _ = self.standard_to_natural_parameters(
             self.mu, self.Psi, self.kappa, self.nu
         )
 
