@@ -5,6 +5,24 @@ from gstmm.vi.base import VariationalDistribution
 from jax.scipy.special import gammaln, digamma  # trigamma via jax.scipy.special.polygamma(1, x)
 
 
+def mvdigamma(t, d):
+    """
+    Multivariate digamma function.
+    
+    Computes the sum of digamma(t + (1-i)/2) for i in 1:d.
+    """
+    return jnp.sum(digamma(t + (1 - jnp.arange(1, d+1))/2))
+
+
+def mvtrigamma(t, d):
+    """
+    Multivariate trigamma function.
+    
+    Computes the sum of trigamma(t + (1-i)/2) for i in 1:d.
+    """
+    return jnp.sum(jax.scipy.special.polygamma(1, t + (1 - jnp.arange(1, d+1))/2))
+
+
 class NormalWishartDistribution(VariationalDistribution):
     """Variational posterior
         q(μ, Λ)  where
@@ -16,7 +34,7 @@ class NormalWishartDistribution(VariationalDistribution):
         • Ordinary gradient wrt θ is already natural in the joint space →
           we implement `compute_update_targets` that maps stochastic
           data‑fit gradients (∇_μ  … ∇_ν) to θ‑space using the chain
-          rule (Eqs. (14a)–(14d) in the manuscript) and returns the
+          rule (Eqs. (14a)–(14d) in the manuscript) and returns the
           *horizontal* target values.
     """
 
@@ -82,7 +100,7 @@ class NormalWishartDistribution(VariationalDistribution):
         """Given stochastic gradients wrt *latent* variables (from the model),
         construct the target expectation‑parameter values (θ*) that define the
         horizontal natural‑gradient direction.  This follows Algorithm 2 in the
-        notes and Eqs. (16)–(19).
+        notes and Eqs. (16)–(19).
 
         Parameters
         ----------
@@ -130,8 +148,50 @@ class NormalWishartDistribution(VariationalDistribution):
         raise NotImplementedError("Projection on horizontal space not implemented for NormalWishartDistribution")
     
     def chain_rule_standard_to_expectation_parameters(self, g_mu, g_kappa, g_Psi, g_nu):
-        """Chain rule from standard parameters to expectation parameters."""
-        raise NotImplementedError("Chain rule from standard parameters to expectation parameters not implemented for NormalWishartDistribution")
+        """Chain rule from standard parameters to expectation parameters.
+        
+        Maps gradients with respect to standard parameters (mu, kappa, Psi, nu)
+        to gradients with respect to expectation parameters (theta1, theta2, theta3, theta4).
+        
+        Parameters
+        ----------
+        g_mu : gradient with respect to mu
+        g_kappa : gradient with respect to kappa
+        g_Psi : gradient with respect to Psi
+        g_nu : gradient with respect to nu
+        
+        Returns
+        -------
+        Tuple of gradients (g_theta1, g_theta2, g_theta3, g_theta4)
+        """
+        d = self.dim
+        mu, Psi, kappa, nu = self.mu, self.Psi, self.kappa, self.nu
+        
+        # Calculate multivariate trigamma function using our helper function
+        trig_d = mvtrigamma(nu/2, d)
+        
+        # Compute gradients in expectation parameter space - following Julia implementation exactly
+        # g3 = -(κ^2/d) * ∇κ
+        g_theta3 = -(kappa**2 / d) * g_kappa
+        
+        # g1 = (Ψ \ ∇μ) / ν  -  2g3*μ
+        # Using solve instead of inverse for numerical stability
+        g_theta1 = jnp.linalg.solve(Psi, g_mu) / nu - 2 * g_theta3 * mu
+        
+        # denom = d - 0.5*ν*trigamma_d(ν/2, d)
+        denom = d - 0.5 * nu * trig_d
+        
+        # g4 = (tr(Ψ*∇Ψ) - ν*∇ν) / denom
+        g_theta4 = (jnp.trace(Psi @ g_Psi) - nu * g_nu) / denom
+        
+        # G2 = (∇Ψ - ν*g1*μ' - ν*g3*μ*μ' - g4*inv(Ψ)) / ν
+        Psi_inv = jnp.linalg.inv(Psi)  # Calculate inverse once
+        g_theta2 = (g_Psi - nu * jnp.outer(g_theta1, mu) - nu * g_theta3 * jnp.outer(mu, mu) - g_theta4 * Psi_inv) / nu
+        
+        # G2 = 0.5*(G2 + G2')  # Symmetrize
+        g_theta2 = 0.5 * (g_theta2 + g_theta2.T)
+        
+        return g_theta1, g_theta2, g_theta3, g_theta4
 
     def natural_to_standard_parameters(self, theta1, theta2, theta3, theta4):
         """Map natural parameters to standard parameters."""
@@ -164,6 +224,41 @@ class NormalWishartDistribution(VariationalDistribution):
             'nu': nu
         }
         self.set_params(new_params)
+
+    def compute_expectation_parameters(self, mu=None, Psi=None, kappa=None, nu=None):
+        """Compute expectation parameters from standard parameters.
+        
+        Parameters
+        ----------
+        mu : array-like, optional
+            Mean parameter. If None, uses self.mu.
+        Psi : array-like, optional
+            Scale matrix. If None, uses self.Psi.
+        kappa : float, optional
+            Precision scaling. If None, uses self.kappa.
+        nu : float, optional
+            Degrees of freedom. If None, uses self.nu.
+            
+        Returns
+        -------
+        Tuple of (theta1, theta2, theta3, theta4) expectation parameters.
+        """
+        d = self.dim
+        mu = self.mu if mu is None else mu
+        Psi = self.Psi if Psi is None else Psi
+        kappa = self.kappa if kappa is None else kappa
+        nu = self.nu if nu is None else nu
+        
+        # Compute expectation parameters
+        theta1 = nu * Psi @ mu
+        theta2 = nu * Psi
+        theta3 = nu * mu @ Psi @ mu + d/kappa
+        
+        # Multivariate digamma for theta4
+        mvdigamma_val = mvdigamma(nu/2, d)
+        theta4 = jnp.linalg.slogdet(Psi)[1] + d * jnp.log(2) + mvdigamma_val
+        
+        return theta1, theta2, theta3, theta4
 
 # ---------------------------------------------------------------------
 # Internal helper – Bartlett decomposition
