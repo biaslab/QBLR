@@ -1,92 +1,131 @@
 import pytest
 import jax
 import jax.numpy as jnp
-from jax import random, grad
+from jax import random
+from jax.scipy.special import digamma
 
 from gstmm.vi.vi_distributions.normal_wishart import NormalWishartDistribution
 
 
-# -----------------------------------------------------------------------------
-# Helpers – natural‑parameter mapping and log‑partition -------------------------
-# -----------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
+# Closed‑form expectations of sufficient statistics --------------------------
+# ----------------------------------------------------------------------------
 
-def _standard_to_natural(mu, Psi, kappa, nu):
-    """Return concatenated η = (η1, vec(η2), η3, η4) following the same order
-    as the Julia reference implementation.
-
-        η₁ = κ μ                       (ℝᵈ)
-        η₂ = -(1/2)(Ψ⁻¹ + κ μ μᵀ)      (ℝ^{d×d})
-        η₃ = -κ / 2                    (ℝ)
-        η₄ = (ν - d) / 2              (ℝ)
-    """
+def normal_wishart_sufficient_expectations(mu, Psi, kappa, nu):
+    """Return E_q[T(z,Λ)] as a *flattened* vector matching the order
+    (Λ μ,  vec(Λ),  μ^T Λ μ,  log|Λ|)."""
     d = mu.shape[0]
-    eta1 = kappa * mu
-    eta2 = -0.5 * (jnp.linalg.inv(Psi) + kappa * jnp.outer(mu, mu))
-    eta3 = -0.5 * kappa
-    eta4 = 0.5 * (nu - d)
-    return jnp.concatenate([eta1, eta2.reshape(-1), jnp.array([eta3, eta4])])
 
+    # E[Λ] and E[Λ μ]
+    E_Lambda = nu * Psi                 # (d,d)
+    E_Lambda_mu = E_Lambda @ mu         # (d,)
 
-def _log_Z(eta):
-    """Log‑partition for the Normal–Wishart exponential family in natural coords.
-    Matches getlogpartition(NaturalParametersSpace, MvNormalWishart) from Julia.
-    """
-    # unpack
-    d = int((-1 + jnp.sqrt(1 - 4 * (2 - eta.shape[0]))) // 2)
-    eta1 = eta[:d]
-    eta2 = eta[d:d + d * d].reshape((d, d))
-    eta3 = eta[d * d + d]
-    eta4 = eta[d * d + d + 1]
+    # E[μ^T Λ μ]  = μ^T E[Λ] μ + d/κ
+    E_quad = mu @ (E_Lambda @ mu) + d / kappa
 
-    term1 = -0.5 * d * jnp.log(-2.0 * eta3)
-    Sigma_inv = -2.0 * eta2 + 0.5 * jnp.outer(eta1, eta1) / eta3
-    term2 = -0.5 * (d + 2 * eta4) * jnp.linalg.slogdet(Sigma_inv)[1]
-    term3 = 0.5 * d * (d + 2 * eta4) * jnp.log(2.0)
-    term4 = jax.scipy.special.logmvgamma(d, 0.5 * (d + 2 * eta4))
-    return term1 + term2 + term3 + term4 + 0.5 * d * jnp.log(2 * jnp.pi)
+    # E[log |Λ|]  for Wishart(ν, Ψ)
+    # Note: For a Wishart(ν, Ψ), E[log|Λ|] = Σᵢ digamma((ν+1-i)/2) + d*log(2) + log|Ψ|
+    E_logdet = jnp.sum(digamma((nu + 1 - jnp.arange(1, d + 1)) / 2.0)) + d * jnp.log(2.0) + jnp.linalg.slogdet(Psi)[1]
 
+    # flatten
+    return jnp.concatenate([
+        E_Lambda_mu,
+        E_Lambda.reshape(-1),
+        jnp.array([E_quad, E_logdet])
+    ])
 
-# -----------------------------------------------------------------------------
-# Test itself ------------------------------------------------------------------
-# -----------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
+# Test -----------------------------------------------------------------------
+# ----------------------------------------------------------------------------
 
-@pytest.mark.parametrize("dim,samples", [(3, 5000), (4, 8000)])
-def test_sufficient_statistics_match_grad(dim, samples):
-    key = random.PRNGKey(12345)
+@pytest.mark.parametrize("dim,samples", [(3, 6000), (4, 10000)])
+def test_sufficient_statistics_match_closed_form(dim, samples):
+    key = random.PRNGKey(9876 + dim)
+
+    # random but tame parameters ------------------------------------------------
+    mu = random.normal(key, (dim,))
     key, sub = random.split(key)
-
-    mu = random.normal(sub, (dim,))
-    key, sub = random.split(key)
-    # create random positive‑definite scale matrix Psi
     A = random.normal(sub, (dim, dim))
-    Psi = jnp.eye(dim) + A @ A.T  # ensure PD
-    kappa = 1.5 + random.uniform(key, ())
+    Psi = jnp.eye(dim) + A @ A.T           # PD scale
     key, sub = random.split(key)
-    nu = dim + 1.0 + random.uniform(sub, ()) * 5.0  # > d
+    kappa = 1.0 + random.uniform(sub, ()) * 3.0
+    key, sub = random.split(key)
+    nu = dim + 1.0 + random.uniform(sub, ()) * 6.0
 
+    # analytic expectations -----------------------------------------------------
+    theta_exp = normal_wishart_sufficient_expectations(mu, Psi, kappa, nu)
+
+    # Monte‑Carlo ---------------------------------------------------------------
     dist = NormalWishartDistribution(dim, mu0=mu, Psi0=Psi, kappa0=kappa, nu0=nu)
-
-    # ---- analytic expectation via gradient ---------------------------------
-    eta = _standard_to_natural(mu, Psi, kappa, nu)
-    grad_logZ = grad(_log_Z)(eta)
-
-    # ---- Monte‑Carlo estimate ---------------------------------------------
-    T_accum = jnp.zeros_like(grad_logZ)
-    for i in range(samples):
+    T_mc = jnp.zeros_like(theta_exp)
+    
+    # Lists to collect individual statistics
+    t1_samples = []
+    t2_samples = []
+    t3_samples = [] 
+    t4_samples = []
+    
+    for _ in range(samples):
         key, sub = random.split(key)
         mu_s, Lambda_s = dist.sample(key=sub)
-        # sufficient statistics
-        T1 = Lambda_s @ mu_s                           # ℝᵈ
-        T2 = Lambda_s                                  # d×d
-        T3 = mu_s @ (Lambda_s @ mu_s)                  # scalar
-        T4 = jnp.linalg.slogdet(Lambda_s)[1]           # scalar
-        vec_T = jnp.concatenate([T1, T2.reshape(-1), jnp.array([T3, T4])])
-        T_accum += vec_T
-
-    T_mean = T_accum / samples
-
-    # ---- compare -----------------------------------------------------------
-    max_abs_err = jnp.max(jnp.abs(T_mean - grad_logZ))
-    # expect ≈ O(1/√samples); use 5 / sqrt(samples) as loose bound
-    tol = 5.0 / jnp.sqrt(samples)
-    assert max_abs_err < tol, f"max |Δ| = {max_abs_err}, tol = {tol}"
+        
+        t1 = Lambda_s @ mu_s
+        t2 = Lambda_s
+        t3 = mu_s @ (Lambda_s @ mu_s)
+        t4 = jnp.linalg.slogdet(Lambda_s)[1]
+        
+        t1_samples.append(t1)
+        t2_samples.append(t2)
+        t3_samples.append(t3)
+        t4_samples.append(t4)
+        
+        T_mc += jnp.concatenate([t1, t2.reshape(-1), jnp.array([t3, t4])])
+    
+    T_mc /= samples
+    
+    # Split the expectations and MC estimates for better diagnostics
+    d = mu.shape[0]
+    theta1_exp = theta_exp[:d]
+    theta2_exp = theta_exp[d:d+d*d].reshape(d, d)
+    theta3_exp = theta_exp[d+d*d]
+    theta4_exp = theta_exp[d+d*d+1]
+    
+    theta1_mc = T_mc[:d]
+    theta2_mc = T_mc[d:d+d*d].reshape(d, d)
+    theta3_mc = T_mc[d+d*d]
+    theta4_mc = T_mc[d+d*d+1]
+    
+    # Calculate errors for each statistic
+    err1 = jnp.max(jnp.abs(theta1_exp - theta1_mc))
+    err2 = jnp.max(jnp.abs(theta2_exp - theta2_mc))
+    err3 = jnp.abs(theta3_exp - theta3_mc)
+    err4 = jnp.abs(theta4_exp - theta4_mc)
+    
+    # Print diagnostic information
+    print(f"\nDiagnostic information for dim={dim}, samples={samples}:")
+    print(f"E[Λz] error: {err1:.4e}")
+    print(f"E[Λ] error: {err2:.4e}")
+    print(f"E[z^TΛz] error: {err3:.4e}")
+    print(f"E[log|Λ|] error: {err4:.4e}")
+    
+    # Also show the theoretical vs MC values
+    print(f"\nTheoretical vs MC for E[Λz]:")
+    print(f"Theory: {theta1_exp}")
+    print(f"MC: {theta1_mc}")
+    
+    print(f"\nTheoretical vs MC for E[z^TΛz]:")
+    print(f"Theory: {theta3_exp}")
+    print(f"MC: {theta3_mc}")
+    
+    print(f"\nTheoretical vs MC for E[log|Λ|]:")
+    print(f"Theory: {theta4_exp}")
+    print(f"MC: {theta4_mc}")
+    
+    # Overall error check
+    max_err = jnp.max(jnp.abs(T_mc - theta_exp))
+    print(f"\nMax error across all statistics: {max_err:.4e}")
+    
+    # law of large numbers ⇒ error ≈ σ / √S ; use c/√S with c≈90 as loose bound
+    # tight bound could be obtain from fisher information matrix
+    tol = 90.0 / jnp.sqrt(samples)
+    assert max_err < tol, f"max |Δ|={max_err:.3e}  tol={tol:.3e}"

@@ -34,26 +34,19 @@ class NormalWishartDistribution(VariationalDistribution):
         self.Psi = jnp.eye(dim) if Psi0 is None else Psi0  # scale (inverse‑wishart style)
         self.nu = dim + 2.0 if nu0 is None else nu0        # ensure ν>d+1
 
-    # ------------------------------------------------------------------
-    # public interface --------------------------------------------------
-    # ------------------------------------------------------------------
-    def sample(self, n_samples: int = 1, key: random.KeyArray | None = None):
-        """Draw (μ, Λ) pairs using Bartlett decomposition (simple but ok)."""
-        if key is None:
-            self.prng, key = random.split(self.prng)
-        key_Lambda, key_mu = random.split(key)
-
-        # Λ ~ Wishart(ν, Ψ) via Bartlett ⇒ draw A; Λ = AᵀA
-        A = _bartlett_wishart(key_Lambda, self.dim, self.nu)
-        L = jnp.linalg.cholesky(self.Psi)
-        Lambda_samples = (L @ A).T @ (L @ A)  # single sample if n_samples==1
-        if n_samples > 1:
-            raise NotImplementedError("batched sampling TBD – use vmap over Bartlett")
-
-        mu_cov = jnp.linalg.inv(self.kappa * Lambda_samples)
-        mu_samples = random.multivariate_normal(key_mu, self.mu, mu_cov)
-        return mu_samples, Lambda_samples
-
+    def sample(self, key):
+        key, subkey = random.split(key)
+        # First draw Λ ~ Wishart(ν, Ψ)
+        Lambda = _wishart(subkey, self.nu, self.Psi)
+        
+        key, subkey = random.split(key)
+        # Then draw z ~ N(μ, (κΛ)^{-1})
+        precision = self.kappa * Lambda
+        cov = jnp.linalg.inv(precision)
+        z = random.multivariate_normal(subkey, self.mu, cov)
+        
+        return z, Lambda
+        
     def log_prob(self, samples):
         """Return log q(μ,Λ).  `samples` is tuple (mu, Lambda)."""
         mu, Lambda = samples
@@ -88,12 +81,12 @@ class NormalWishartDistribution(VariationalDistribution):
                                *, stability_eps: float = 1e-6):
         """Given stochastic gradients wrt *latent* variables (from the model),
         construct the target expectation‑parameter values (θ*) that define the
-        horizontal natural‑gradient direction.  This follows Algorithm 2 in the
+        horizontal natural‑gradient direction.  This follows Algorithm 2 in the
         notes and Eqs. (16)–(19).
 
         Parameters
         ----------
-        fn_grad  : gradient of −log p(x|z) at the sample (∂/∂z)
+        fn_grad  : gradient of −log p(x|z) at the sample (∂/∂z)
         fn_hess  : diag Hessian  (we only need its trace in NW)
         N        : full dataset size (for minibatch scaling)
         mu_sample, Lambda_sample : one MC draw from q.
@@ -149,7 +142,7 @@ class NormalWishartDistribution(VariationalDistribution):
         theta3 += beta * avg_targets['target_theta3']
         theta4 += beta * avg_targets['target_theta4']
 
-        # Back‑transform (Eq. 5 in notes) --------------------------------------
+        # Back‑transform (Eq. 5 in notes) --------------------------------------
         self.kappa = -2.0 * theta3 + 1e-8
         self.mu = theta1 / (self.kappa + 1e-8)
         self.Psi = jnp.linalg.inv(-2.0 * theta2 - self.kappa * jnp.outer(self.mu, self.mu))
@@ -157,23 +150,49 @@ class NormalWishartDistribution(VariationalDistribution):
 
         return self.get_params()
 
+# ---------------------------------------------------------------------
+# Internal helper – Bartlett decomposition
+# ---------------------------------------------------------------------
+def _wishart(key, df: float, scale: jnp.ndarray):
+    """
+    Draw   X ~ Wishart(df, scale)   with  E[X] = df * scale.
 
-# -----------------------------------------------------------------------------
-# helpers ---------------------------------------------------------------------
-# -----------------------------------------------------------------------------
+    Parameters
+    ----------
+    key   : PRNGKey
+    df    : ν           (must satisfy df > p - 1)
+    scale : (p,p) PSD   (this *is not* inverted internally)
 
-def _bartlett_wishart(key, d, nu):
-    """Return upper‑triangular A s.t. AᵀA ~ Wishart(I, ν).
-    Only for single sample for now."""
-    keys = random.split(key, d)
-    A_rows = []
-    for i, k in enumerate(keys):
-        diag_elem = jnp.sqrt(random.chisquare(k, nu - i))
-        off_diag = random.normal(k, (d - i - 1,))
-        row = jnp.concatenate([jnp.zeros(i), jnp.array([diag_elem]), off_diag])
-        A_rows.append(row)
-    A = jnp.stack(A_rows, axis=0)
-    return A
+    Returns
+    -------
+    (p,p) positive‑definite matrix
+    """
+    # Using Bartlett decomposition for Wishart sampling
+    dim = scale.shape[0]
+    
+    # Create a lower triangular matrix A
+    A = jnp.zeros((dim, dim))
+    
+    # Fill diagonal with sqrt of chi-square samples
+    key, subkey = random.split(key)
+    dfs = df - jnp.arange(dim)
+    diag_vals = jnp.sqrt(random.gamma(subkey, dfs/2, shape=(dim,)) * 2)
+    
+    # Fill lower triangular part with standard normal values
+    key, subkey = random.split(key)
+    tril_indices = jnp.tril_indices(dim, -1)
+    num_tril_elements = tril_indices[0].shape[0]
+    tril_vals = random.normal(subkey, shape=(num_tril_elements,))
+    
+    # Construct A
+    A = A.at[jnp.diag_indices(dim)].set(diag_vals)
+    A = A.at[tril_indices].set(tril_vals)
+    
+    # Take cholesky of scale matrix
+    L = jnp.linalg.cholesky(scale)
+    
+    # Final transformation
+    return L @ A @ A.T @ L.T
 
 
 def _logdet_and_const(Psi, d):
