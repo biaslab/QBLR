@@ -91,7 +91,7 @@ class BayesianLogisticRegression(BayesianModel):
             
         return value
     
-    def compute_fn_with_derivatives(self, params, data_batch):
+    def compute_fn_with_derivatives(self, params, data_batch, hessian_diag=True):
         """
         Compute fn(z) and its exact derivatives for natural gradient updates
         

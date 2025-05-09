@@ -14,7 +14,7 @@ class NaturalGradientVI:
     Based on Lin et al. paper
     """
     
-    def __init__(self, model, variational_dist, n_elbo_samples=10, n_grad_samples=5):
+    def __init__(self, model, variational_dist, n_elbo_samples=10, n_grad_samples=5, hessian_diag=True):
         """
         Initialize the natural gradient VI algorithm
         
@@ -29,6 +29,7 @@ class NaturalGradientVI:
         self.n_elbo_samples = n_elbo_samples
         self.n_grad_samples = n_grad_samples # Number of samples for gradient/update estimation
         self.rng = jr.PRNGKey(0)
+        self.hessian_diag = hessian_diag
         
     def compute_elbo(self, data, n_samples=None):
         """
@@ -97,12 +98,12 @@ class NaturalGradientVI:
             # Compute fn and its derivatives for this sample
             # Note: compute_fn_with_derivatives needs to handle potential NaNs from model
             fn_val, fn_grad, fn_hessian_diag = self.model.compute_fn_with_derivatives(
-                z_sample, data_batch
+                z_sample, data_batch, hessian_diag=self.hessian_diag
             )
             
             # Compute the target parameter values based on this sample's gradient/Hessian
             targets = self.variational_dist.compute_update_targets(
-                fn_grad, fn_hessian_diag, N, z_sample, w_sample
+                fn_val, fn_grad, fn_hessian_diag, N, z_sample, w_sample
             )
             
             if targets is not None:

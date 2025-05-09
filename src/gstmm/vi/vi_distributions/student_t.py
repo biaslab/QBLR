@@ -134,11 +134,12 @@ class StudentTDistribution(VariationalDistribution):
         # Total log probability
         return log_q_z_given_w + log_q_w
     
-    def compute_update_targets(self, fn_grad, fn_hessian, N, z, w, stability_eps=1e-6, gradient_clip=100.0):
+    def compute_update_targets(self, fn_val, fn_grad, fn_hessian, N, z, w, stability_eps=1e-6, gradient_clip=100.0):
         """
         Compute target parameter values for a single sample update (beta=1).
 
         Args:
+            fn_val: Value of fn(z) for sample z
             fn_grad: Gradient of fn(z) for sample z
             fn_hessian: Diagonal Hessian of fn(z) for sample z
             N: Dataset size
