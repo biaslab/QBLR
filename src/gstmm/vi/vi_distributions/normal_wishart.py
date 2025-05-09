@@ -124,31 +124,46 @@ class NormalWishartDistribution(VariationalDistribution):
             'target_theta3': g_theta3,
             'target_theta4': g_theta4,
         }
+    
+    def projection_on_horizontal_space(self, g_theta1, g_theta2, g_theta3, g_theta4):
+        """Project g_theta onto the horizontal space."""
+        raise NotImplementedError("Projection on horizontal space not implemented for NormalWishartDistribution")
+    
+    def chain_rule_standard_to_expectation_parameters(self, g_mu, g_kappa, g_Psi, g_nu):
+        """Chain rule from standard parameters to expectation parameters."""
+        raise NotImplementedError("Chain rule from standard parameters to expectation parameters not implemented for NormalWishartDistribution")
+
+    def natural_to_standard_parameters(self, theta1, theta2, theta3, theta4):
+        """Map natural parameters to standard parameters."""
+        raise NotImplementedError("Natural to standard parameters not implemented for NormalWishartDistribution")
+    
+    def standard_to_natural_parameters(self, mu, Psi, kappa, nu):
+        """Map standard parameters to natural parameters."""
+        raise NotImplementedError("Standard to natural parameters not implemented for NormalWishartDistribution")
 
     def natural_gradient_update(self, avg_targets, beta):
         """Exponential‑family EMA step in expectation space then map back.
         avg_targets keys must match compute_update_targets()."""
-        if avg_targets is None:
-            return self.get_params()
+        
+        # Get natural parameters from standard parameters
+        lambda1, lambda2, lambda3, lambda4 = self.standard_to_natural_parameters(self.mu, self.Psi, self.kappa, self.nu)
 
-        # Move θ ← θ + β * gθ   (monotone increase of ELBO)
-        theta1 = self.kappa * self.mu           # placeholder mapping – need exact formula
-        theta3 = -0.5 * self.kappa              # idem
-        theta2 = -0.5 * (self.Psi + self.kappa * jnp.outer(self.mu, self.mu))
-        theta4 = 0.5 * (self.nu - self.dim)
+        # Update natural parameters
+        lambda1 += beta * avg_targets['target_theta1']
+        lambda2 += beta * avg_targets['target_theta2']
+        lambda3 += beta * avg_targets['target_theta3']
+        lambda4 += beta * avg_targets['target_theta4']
 
-        theta1 += beta * avg_targets['target_theta1']
-        theta2 += beta * avg_targets['target_theta2']
-        theta3 += beta * avg_targets['target_theta3']
-        theta4 += beta * avg_targets['target_theta4']
-
-        # Back‑transform (Eq. 5 in notes) --------------------------------------
-        self.kappa = -2.0 * theta3 + 1e-8
-        self.mu = theta1 / (self.kappa + 1e-8)
-        self.Psi = jnp.linalg.inv(-2.0 * theta2 - self.kappa * jnp.outer(self.mu, self.mu))
-        self.nu = 2.0 * theta4 + self.dim + 1e-6
-
-        return self.get_params()
+        # Map back to standard parameters
+        mu, Psi, kappa, nu = self.natural_to_standard_parameters(lambda1, lambda2, lambda3, lambda4)
+        
+        new_params = {
+            'mu': mu,
+            'Psi': Psi,
+            'kappa': kappa,
+            'nu': nu
+        }
+        self.set_params(new_params)
 
 # ---------------------------------------------------------------------
 # Internal helper – Bartlett decomposition
