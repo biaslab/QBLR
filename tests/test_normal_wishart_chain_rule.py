@@ -231,6 +231,24 @@ def test_mc_estimators():
     g_theta3 = targets['target_theta3']
     g_theta4 = targets['target_theta4']
     
+    # Print values for debugging
+    print("\nMC Estimates vs Expected Values:")
+    print(f"g_theta1 MC: {g_theta1}")
+    print(f"g_theta1 Expected: {expected_g_theta1}")
+    print(f"g_theta2 MC: {g_theta2}")
+    print(f"g_theta2 Expected: {expected_g_theta2}")
+    print(f"g_theta3 MC: {g_theta3}")
+    print(f"g_theta3 Expected: {expected_g_theta3}")
+    print(f"g_theta4 MC: {g_theta4}")
+    print(f"g_theta4 Expected: {expected_g_theta4}")
+    
+    # Print differences
+    print("\nDifferences:")
+    print(f"g_theta1 diff: {jnp.abs(g_theta1 - expected_g_theta1)}")
+    print(f"g_theta2 diff: {jnp.abs(g_theta2 - expected_g_theta2)}")
+    print(f"g_theta3 diff: {jnp.abs(g_theta3 - expected_g_theta3)}")
+    print(f"g_theta4 diff: {jnp.abs(g_theta4 - expected_g_theta4)}")
+    
     # Check gradients in theta space
     assert jnp.allclose(g_theta1, expected_g_theta1, rtol=rtol, atol=atol), "MC estimate of g_theta1 is incorrect"
     assert jnp.allclose(g_theta2, expected_g_theta2, rtol=rtol, atol=atol), "MC estimate of g_theta2 is incorrect"

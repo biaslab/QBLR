@@ -24,92 +24,127 @@ def mvtrigamma(t, d):
 
 
 class NormalWishartDistribution(VariationalDistribution):
-    """Variational posterior
-        q(μ, Λ)  where
-            Λ  ~ Wishart_d(ν, Ψ)
-            μ|Λ ~ N(μ, (κ Λ)^{-1}).
-
-    Following the quotient–natural‑gradient (QNG) formulation in the draft paper:
-        • Expectation parameters θ_1 … θ_4 are defined as Appendix A
-        • Ordinary gradient wrt θ is already natural in the joint space →
-          we implement `compute_update_targets` that maps stochastic
-          data‑fit gradients (∇_μ  … ∇_ν) to θ‑space using the chain
-          rule (Eqs. (14a)–(14d) in the manuscript) and returns the
-          *horizontal* target values.
+    """
+    Normal-Wishart variational distribution.
+    
+    The distribution is defined as:
+    q(μ,Λ) = N(μ|m,(κΛ)^(-1)) * W(Λ|ν,Ψ)
     """
 
-    def __init__(self, dim: int, *, seed: int = 0,
-                 kappa0: float = 1.0,
-                 mu0: jnp.ndarray | None = None,
-                 Psi0: jnp.ndarray | None = None,
-                 nu0: float | None = None):
-        self.dim = dim
-        self.prng = random.PRNGKey(seed)
-
-        # ---------- initialise standard parameters ----------
-        self.kappa = kappa0
-        self.mu = jnp.zeros((dim,)) if mu0 is None else mu0
-        self.Psi = jnp.eye(dim) if Psi0 is None else Psi0  # scale (inverse‑wishart style)
-        self.nu = dim + 2.0 if nu0 is None else nu0        # ensure ν>d+1
+    def __init__(self, dim, mu0=None, Psi0=None, kappa0=0.01, nu0=None, seed=0):
+        """
+        Initialize the Normal-Wishart distribution.
         
-        # Cache digamma values for efficiency
+        Args:
+            dim: Dimension of the parameter space
+            mu0: Initial mean vector (default: zeros)
+            Psi0: Initial scale matrix (default: identity)
+            kappa0: Initial kappa value (default: 0.01)
+            nu0: Initial nu value (default: dim + 3)
+            seed: Random seed for PRNG (default: 0)
+        """
+        super().__init__()
+        self.dim = dim
+        self.kappa0 = kappa0
+        self.nu0 = nu0 if nu0 is not None else dim + 3
+        
+        # Initialize parameters
+        self.mu = mu0 if mu0 is not None else jnp.zeros(dim)
+        self.Psi = Psi0 if Psi0 is not None else jnp.eye(dim)
+        self.kappa = kappa0
+        self.nu = self.nu0
+        
+        # Initialize PRNG key
+        self.prng = random.PRNGKey(seed)
+        
+        # Cache digamma values
         self._digamma_cache = digamma((self.nu + 1 - jnp.arange(1, dim + 1)) / 2)
 
-    def sample(self, key, n_samples=1):
-        """Sample from the variational posterior.
-        
-        Parameters
-        ----------
-        key : PRNGKey
-            Random key for sampling
-        n_samples : int, optional
-            Number of samples to draw, by default 1
-            
-        Returns
-        -------
-        tuple
-            If n_samples=1: (z, Lambda) where:
-                z: array of shape (dim,)
-                Lambda: array of shape (dim, dim)
-            If n_samples>1: (batch_z, batch_Lambda) where:
-                batch_z: array of shape (n_samples, dim)
-                batch_Lambda: array of shape (n_samples, dim, dim)
+    def sample(self, n_samples=1, key=None):
         """
-        if n_samples == 1:
-            key, subkey = random.split(key)
-            # First draw Λ ~ Wishart(ν, Ψ)
-            Lambda = _wishart(subkey, self.nu, self.Psi)
+        Sample from the Normal-Wishart distribution.
+        
+        Args:
+            n_samples: Number of samples to generate
+            key: PRNG key for sampling
             
-            key, subkey = random.split(key)
-            # Then draw z ~ N(μ, (κΛ)^{-1})
-            precision = self.kappa * Lambda
-            cov = jnp.linalg.inv(precision)
-            z = random.multivariate_normal(subkey, self.mu, cov)
+        Returns:
+            Tuple of (z, Lambda) samples, where:
+            - z is of shape (n_samples, dim) or (dim,) if n_samples=1
+            - Lambda is of shape (n_samples, dim, dim) or (dim, dim) if n_samples=1
+        """
+        # Get PRNG key
+        if key is None:
+            key = self.prng
+        key, sample_key = random.split(key)
+        
+        # Handle n_samples if it's a JAX array
+        if isinstance(n_samples, jnp.ndarray):
+            n_samples = int(n_samples.item())
+        
+        # Define function for single sample
+        def single_sample(key):
+            # Split key for Wishart and Normal sampling
+            key1, key2 = random.split(key)
+            
+            # Sample from Wishart distribution
+            Lambda = _wishart(key1, self.nu, self.Psi)
+            
+            # Sample from multivariate normal
+            z = random.multivariate_normal(
+                key2,
+                mean=self.mu,
+                cov=jnp.linalg.inv(self.kappa * Lambda)
+            )
             
             return z, Lambda
-        else:
-            # Use vmap for multiple samples
-            keys = random.split(key, n_samples)
-            samples = jax.vmap(self.sample)(keys)
-            return samples[0], samples[1]  # Return (batch_z, batch_Lambda)
+        
+        # Handle single sample case
+        if n_samples == 1:
+            z, Lambda = single_sample(sample_key)
+            return z, Lambda
+        
+        # Handle multiple samples using vmap
+        keys = random.split(sample_key, n_samples)
+        z_samples, Lambda_samples = jax.vmap(single_sample)(keys)
+        
+        return z_samples, Lambda_samples
 
     def log_prob(self, samples):
         """Return log q(μ,Λ).  `samples` is tuple (mu, Lambda)."""
         mu, Lambda = samples
         d = self.dim
-        # log Wishart density (up to constant)
-        log_W = (
-            0.5 * (self.nu - d - 1) * jnp.linalg.slogdet(Lambda)[1]
-            - 0.5 * jnp.trace(self.Psi @ Lambda)
-            - 0.5 * self.nu * _logdet_and_const(self.Psi, d)
-        )
-        # log Gaussian given Λ
-        log_N = (
-            -0.5 * d * jnp.log(2 * jnp.pi)
-            + 0.5 * jnp.linalg.slogdet(self.kappa * Lambda)[1]
-            - 0.5 * (mu - self.mu) @ (self.kappa * Lambda) @ (mu - self.mu)
-        )
-        return log_W + log_N
+        
+        # Handle both single and batch samples
+        if mu.ndim == 1:  # Single sample
+            # log Wishart density (up to constant)
+            log_W = (
+                0.5 * (self.nu - d - 1) * jnp.linalg.slogdet(Lambda)[1]
+                - 0.5 * jnp.trace(self.Psi @ Lambda)
+                - 0.5 * self.nu * _logdet_and_const(self.Psi, d)
+            )
+            # log Gaussian given Λ
+            log_N = (
+                -0.5 * d * jnp.log(2 * jnp.pi)
+                + 0.5 * jnp.linalg.slogdet(self.kappa * Lambda)[1]
+                - 0.5 * (mu - self.mu) @ (self.kappa * Lambda) @ (mu - self.mu)
+            )
+            return log_W + log_N
+        else:  # Batch samples
+            # Vectorized computation for batch
+            log_W = (
+                0.5 * (self.nu - d - 1) * jnp.linalg.slogdet(Lambda)[1]
+                - 0.5 * jnp.trace(jnp.einsum('ij,kjl->kil', self.Psi, Lambda))
+                - 0.5 * self.nu * _logdet_and_const(self.Psi, d)
+            )
+            # Vectorized Gaussian log density
+            diff = mu - self.mu
+            log_N = (
+                -0.5 * d * jnp.log(2 * jnp.pi)
+                + 0.5 * jnp.linalg.slogdet(self.kappa * Lambda)[1]
+                - 0.5 * jnp.einsum('ki,kij,kj->k', diff, self.kappa * Lambda, diff)
+            )
+            return log_W + log_N
 
     def get_params(self):
         return dict(mu=self.mu, Psi=self.Psi, kappa=self.kappa, nu=self.nu)
@@ -160,7 +195,7 @@ class NormalWishartDistribution(VariationalDistribution):
             self.prng, key = random.split(self.prng)
             
         # Generate samples
-        batch_z, batch_Lambda = self.sample(key, n_samples)
+        batch_z, batch_Lambda = self.sample(n_samples=n_samples, key=key)
         
         S = batch_z.shape[0]               # minibatch size
         d = self.dim
@@ -413,29 +448,45 @@ class NormalWishartDistribution(VariationalDistribution):
         
         return theta1, theta2, theta3, theta4
 
-    def natural_gradient_update(self, avg_targets, beta):
-        """Exponential‑family EMA step in expectation space then map back.
-        avg_targets keys must match compute_update_targets()."""
+    def natural_gradient_update(self, targets, beta):
+        """
+        Update parameters using natural gradient.
         
-        # Get natural parameters from standard parameters
-        lambda1, lambda2, lambda3, lambda4 = self.standard_to_natural_parameters(self.mu, self.Psi, self.kappa, self.nu)
-
-        # Update natural parameters
-        lambda1 += beta * avg_targets['target_theta1']
-        lambda2 += beta * avg_targets['target_theta2']
-        lambda3 += beta * avg_targets['target_theta3']
-        lambda4 += beta * avg_targets['target_theta4']
-
-        # Map back to standard parameters
-        mu, Psi, kappa, nu = self.natural_to_standard_parameters(lambda1, lambda2, lambda3, lambda4)
+        Args:
+            targets: Dictionary of target parameter values
+            beta: Step size
+            
+        Returns:
+            Updated parameters
+        """
+        # Extract target values
+        g_mu = targets['g_mu']
+        g_kappa = targets['g_kappa']
+        g_Psi = targets['g_Psi']
+        g_nu = targets['g_nu']
         
-        new_params = {
-            'mu': mu,
-            'Psi': Psi,
-            'kappa': kappa,
-            'nu': nu
-        }
-        self.set_params(new_params)
+        # Update parameters
+        new_mu = self.mu + beta * g_mu
+        new_kappa = self.kappa + beta * g_kappa
+        new_Psi = self.Psi + beta * g_Psi
+        new_nu = self.nu + beta * g_nu
+        
+        # Ensure Psi remains symmetric
+        new_Psi = 0.5 * (new_Psi + new_Psi.T)
+        
+        # Ensure nu > dim - 1
+        new_nu = jnp.maximum(new_nu, self.dim - 1 + 1e-6)
+        
+        # Update parameters
+        self.mu = new_mu
+        self.kappa = new_kappa
+        self.Psi = new_Psi
+        self.nu = new_nu
+        
+        # Update digamma cache
+        self._digamma_cache = digamma((self.nu + 1 - jnp.arange(1, self.dim + 1)) / 2)
+        
+        return self.get_params()
 
     def compute_expectation_parameters(self, mu=None, Psi=None, kappa=None, nu=None):
         """Compute expectation parameters from standard parameters.
@@ -475,49 +526,31 @@ class NormalWishartDistribution(VariationalDistribution):
 # ---------------------------------------------------------------------
 # Internal helper – Bartlett decomposition
 # ---------------------------------------------------------------------
-def _wishart(key, df: float, scale: jnp.ndarray):
+def _wishart(key, nu, scale):
     """
-    Draw   X ~ Wishart(df, scale)   with  E[X] = df * scale.
+    Draw a sample from a Wishart distribution.
     
-    Note: This is a stateless implementation that consumes the input key.
-    The caller is responsible for key management.
-
-    Parameters
-    ----------
-    key   : PRNGKey
-    df    : ν           (must satisfy df > p - 1)
-    scale : (p,p) PSD   (this *is not* inverted internally)
-
-    Returns
-    -------
-    (p,p) positive‑definite matrix
+    Args:
+        key: PRNG key
+        nu: Degrees of freedom
+        scale: Scale matrix
+        
+    Returns:
+        Sample from Wishart(nu, scale) distribution
     """
-    # Using Bartlett decomposition for Wishart sampling
-    dim = scale.shape[0]
-    
-    # Create a lower triangular matrix A
-    A = jnp.zeros((dim, dim))
-    
-    # Fill diagonal with sqrt of chi-square samples
-    key, subkey = random.split(key)
-    dfs = df - jnp.arange(dim)
-    diag_vals = jnp.sqrt(random.gamma(subkey, dfs/2, shape=(dim,)) * 2)
-    
-    # Fill lower triangular part with standard normal values
-    key, subkey = random.split(key)
-    tril_indices = jnp.tril_indices(dim, -1)
-    num_tril_elements = tril_indices[0].shape[0]
-    tril_vals = random.normal(subkey, shape=(num_tril_elements,))
-    
-    # Construct A
-    A = A.at[jnp.diag_indices(dim)].set(diag_vals)
-    A = A.at[tril_indices].set(tril_vals)
-    
-    # Take cholesky of scale matrix
+    d = scale.shape[0]
+    key, k_chi, k_norm = random.split(key, 3)
+
+    # 1. diagonal ~ √χ²(ν-i+1)
+    chi_sq = random.chisquare(k_chi, df=nu - jnp.arange(d))
+    A = jnp.diag(jnp.sqrt(chi_sq))
+
+    # 2. strictly lower-triangular ~ N(0,1)
+    A += jnp.tril(random.normal(k_norm, (d, d)), k=-1)
+
+    # 3. scale transformation
     L = jnp.linalg.cholesky(scale)
-    
-    # Final transformation
-    return L @ A @ A.T @ L.T
+    return L @ A @ A.T @ L.T  # Wishart(ν, Ψ) with E[Λ]=νΨ
 
 
 def _logdet_and_const(Psi, d):

@@ -24,7 +24,7 @@ def test_normal_wishart_student_t_equivalence():
     """
     # Test parameters
     dim = 2
-    num_samples = 1000
+    num_samples = 2000
     key = random.PRNGKey(12345)
     
     # Fixed parameters for the equivalence class

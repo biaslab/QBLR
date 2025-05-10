@@ -8,68 +8,65 @@ import time
 import matplotlib.pyplot as plt
 from typing import Tuple, Dict, List, Any
 
-class NaturalGradientVI:
+class NaturalGradientVI(VariationalInference):
     """
-    Natural Gradient Variational Inference with Student's t approximation
-    Based on Lin et al. paper
+    Natural Gradient Variational Inference with Normal-Wishart approximation.
     """
     
     def __init__(self, model, variational_dist, n_elbo_samples=10, n_grad_samples=5, hessian_diag=True):
         """
-        Initialize the natural gradient VI algorithm
+        Initialize the natural gradient VI algorithm.
         
         Args:
             model: Bayesian model (e.g., BayesianLogisticRegression)
-            variational_dist: Variational distribution (e.g., StudentTDistribution)
+            variational_dist: Variational distribution (e.g., NormalWishartDistribution)
             n_elbo_samples: Number of Monte Carlo samples for ELBO estimation
-            n_grad_samples: Number of Monte Carlo samples for gradient estimation per step
+            n_grad_samples: Number of Monte Carlo samples for gradient estimation
+            hessian_diag: Whether to compute diagonal of Hessian
         """
-        self.model = model
-        self.variational_dist = variational_dist
+        super().__init__(model, variational_dist)
         self.n_elbo_samples = n_elbo_samples
-        self.n_grad_samples = n_grad_samples # Number of samples for gradient/update estimation
-        self.rng = jr.PRNGKey(0)
+        self.n_grad_samples = n_grad_samples
         self.hessian_diag = hessian_diag
+        self.rng = jr.PRNGKey(0)
         
-    def compute_elbo(self, data, n_samples=None):
+    def compute_elbo(self, data, n_samples=10, key=None):
         """
-        Compute evidence lower bound (ELBO) using Monte Carlo estimation
+        Compute the Evidence Lower BOund (ELBO).
         
-        ELBO = E_q[log p(D|z)] - KL(q(z,w) || p(z,w))
+        Args:
+            data: Tuple of (x, y) data
+            n_samples: Number of Monte Carlo samples
+            key: PRNG key for sampling
+            
+        Returns:
+            ELBO value
         """
-        if n_samples is None:
-            n_samples = self.n_elbo_samples
+        x, y = data
+        N = x.shape[0]
         
-        # Generate random key
-        self.rng, key = jr.split(self.rng)
+        # Get PRNG key
+        if key is None:
+            key = self.rng
+        key, sample_key = jr.split(key)
         
         # Sample from variational posterior
-        z_samples, w_samples = self.variational_dist.sample(n_samples, key)
+        z_samples, w_samples = self.variational_dist.sample(n_samples=n_samples, key=sample_key)
         
-        # Compute log likelihood and log joint terms
-        def compute_sample_elbo(z, w):
-            # Log likelihood term
-            log_likelihood = self.model.log_likelihood(z, data)
-            
-            # KL divergence: log q(z,w) - log p(z,w)
-            log_q = self.variational_dist.log_prob((z, w))
-            log_prior = self.model.log_prior(z, w)
-            
-            # ELBO = log p(D|z) - [log q(z,w) - log p(z,w)]
-            elbo_val = log_likelihood - (log_q - log_prior)
-            
-            # Handle potential NaNs from log_prob or log_prior
-            return jnp.where(jnp.isnan(elbo_val), -jnp.inf, elbo_val)
+        # Ensure consistent shapes
+        if z_samples.ndim == 1:
+            z_samples = jnp.expand_dims(z_samples, 0)
+            w_samples = jnp.expand_dims(w_samples, 0)
         
-        # Compute ELBO for all samples
-        if n_samples == 1:
-            # Ensure samples are correctly shaped if n_samples=1
-            z_samples_exp = jnp.expand_dims(z_samples, axis=0) if z_samples.ndim == 1 else z_samples
-            w_samples_exp = jnp.expand_dims(w_samples, axis=0) if jnp.isscalar(w_samples) else w_samples
-            elbo = jnp.mean(jax.vmap(compute_sample_elbo)(z_samples_exp, w_samples_exp))
-        else:
-            elbo = jnp.mean(jax.vmap(compute_sample_elbo)(z_samples, w_samples))
-            
+        # Compute log joint probability for each sample
+        log_joint = jax.vmap(lambda z: self.model.log_joint(z, (x, y)))(z_samples)
+        
+        # Compute log variational probability for each sample
+        log_var = self.variational_dist.log_prob((z_samples, w_samples))
+        
+        # Compute ELBO
+        elbo = jnp.mean(log_joint - log_var)
+        
         return elbo
     
     def single_update_step(self, data_batch, N, beta):
@@ -77,160 +74,143 @@ class NaturalGradientVI:
         Perform a single natural gradient update step using averaged gradients.
         
         Args:
-            data_batch: Mini-batch of data (x_batch, y_batch)
-            N: Total number of data points
+            data_batch: Tuple of (x_batch, y_batch)
+            N: Total dataset size
             beta: Step size
             
         Returns:
-            Updated variational parameters (or current if update failed)
+            Updated variational parameters
         """
-        # Generate random keys for sampling
-        self.rng, base_key = jr.split(self.rng)
-        sample_keys = jr.split(base_key, self.n_grad_samples)
+        # Generate random key for this update step
+        key, subkey = jr.split(self.rng)
         
         # Store target values from each sample
-        all_targets = [] 
+        all_targets = []
         
         for i in range(self.n_grad_samples):
-            # Sample from variational posterior for this gradient estimate
-            z_sample, w_sample = self.variational_dist.sample(key=sample_keys[i])
+            # Split key for this sample
+            key, sample_key = jr.split(key)
             
-            # Compute fn and its derivatives for this sample
-            # Note: compute_fn_with_derivatives needs to handle potential NaNs from model
+            # Sample from variational posterior
+            z_sample, w_sample = self.variational_dist.sample(n_samples=1, key=sample_key)
+            
+            # Ensure consistent shapes
+            if z_sample.ndim == 1:
+                z_sample = jnp.expand_dims(z_sample, 0)
+                w_sample = jnp.expand_dims(w_sample, 0)
+            
+            # Compute function value and derivatives
             fn_val, fn_grad, fn_hessian_diag = self.model.compute_fn_with_derivatives(
-                z_sample, data_batch, hessian_diag=self.hessian_diag
+                z_sample[0], data_batch, hessian_diag=self.hessian_diag
             )
             
-            # Compute the target parameter values based on this sample's gradient/Hessian
+            # Compute target parameter values
             targets = self.variational_dist.compute_update_targets(
-                fn_val, fn_grad, fn_hessian_diag, N, z_sample, w_sample
+                fn_val, fn_grad, fn_hessian_diag, N, z_sample[0], w_sample[0]
             )
             
             if targets is not None:
-                 all_targets.append(targets)
+                all_targets.append(targets)
         
-        # If all target computations failed (e.g., due to NaNs), skip update
+        # If all target computations failed, skip update
         if not all_targets:
-             print(f"Warning: All {self.n_grad_samples} target computations failed in update step. Skipping update.")
-             return self.variational_dist.get_params()
+            print(f"Warning: All {self.n_grad_samples} target computations failed in update step. Skipping update.")
+            return self.variational_dist.get_params()
         
         # Average the computed targets
-        # We need to handle the PyTree structure (dictionary of arrays)
-        # Use jax.tree_util.tree_map for compatibility with newer JAX versions
         avg_targets = jax.tree_util.tree_map(lambda *x: jnp.mean(jnp.stack(x), axis=0), *all_targets)
         
-        # Apply the update using the averaged targets
-        updated_params = self.variational_dist.natural_gradient_update(
-            avg_targets, beta
-        )
+        # Apply the update
+        updated_params = self.variational_dist.natural_gradient_update(avg_targets, beta)
         
         return updated_params
     
-    def fit(self, data, n_epochs=100, batch_size=None, beta=0.01, verbose=True, check_nan=True):
+    def fit(self, data, n_epochs=500, batch_size=32, beta=0.01, verbose=True):
         """
-        Fit the variational distribution to approximate the posterior
+        Fit the model using natural gradient variational inference.
         
         Args:
-            data: Tuple of (x, y) for the full dataset
+            data: Tuple of (x, y) data
             n_epochs: Number of epochs
-            batch_size: Mini-batch size (None for full batch)
-            beta: Step size for natural gradient
+            batch_size: Batch size
+            beta: Step size
             verbose: Whether to print progress
-            check_nan: Whether to check for NaN values in ELBO and raise an error
             
         Returns:
             List of ELBO values during training
         """
         x, y = data
-        N = x.shape[0]  # Total number of data points
+        n_samples = x.shape[0]
+        n_batches = n_samples // batch_size
         
-        # Use full batch if batch_size is None
-        if batch_size is None or batch_size >= N:
-            batch_size = N
-        else:
-             batch_size = min(batch_size, N)
-        
-        # Track ELBO values
+        # Initialize ELBO values list
         elbo_values = []
-        start_time = time.time()
         
-        # Main training loop
+        # Training loop
         for epoch in range(n_epochs):
-            epoch_start_time = time.time()
-            # Shuffle the data
-            self.rng, key = jr.split(self.rng)
-            perm = jr.permutation(key, N)
-            x_perm, y_perm = x[perm], y[perm]
+            # Shuffle data
+            key, subkey = jr.split(self.rng)
+            perm = jr.permutation(subkey, n_samples)
+            x_shuffled = x[perm]
+            y_shuffled = y[perm]
             
-            # Mini-batch loop
-            for i in range(0, N, batch_size):
-                # Get mini-batch
-                end = min(i + batch_size, N)
-                x_batch, y_batch = x_perm[i:end], y_perm[i:end]
+            # Process batches
+            for i in range(n_batches):
+                # Get batch
+                start_idx = i * batch_size
+                end_idx = start_idx + batch_size
+                x_batch = x_shuffled[start_idx:end_idx]
+                y_batch = y_shuffled[start_idx:end_idx]
                 
-                # Perform update step using averaged gradients
-                try:
-                    self.single_update_step(
-                        (x_batch, y_batch), N, beta
-                    )
-                except ValueError as e:
-                    print(f"ERROR during update step at epoch {epoch+1}, batch {i//batch_size}: {e}")
-                    # Option: stop training, or try to continue cautiously
-                    raise e # Re-raise for now
+                # Update parameters
+                key, subkey = jr.split(key)
+                updated_params = self.single_update_step(
+                    (x_batch, y_batch),
+                    N=n_samples,
+                    beta=beta
+                )
+                self.variational_dist.set_params(updated_params)
             
-            # Compute and track ELBO (on full dataset, potentially less noisy)
+            # Compute ELBO
             if epoch % 10 == 0 or epoch == n_epochs - 1:
-                # Use more samples for reliable ELBO estimate
-                elbo = self.compute_elbo(data, n_samples=max(self.n_elbo_samples, 50))
-                current_elbo = float(elbo)
-                elbo_values.append(current_elbo)
-                
-                # Check for NaN values
-                if check_nan and (jnp.isnan(current_elbo) or jnp.isinf(current_elbo)):
-                    raise ValueError(
-                        f"ELBO became {current_elbo} at epoch {epoch+1}. "
-                        f"Check model/update stability. "
-                        f"Current beta={beta}, batch_size={batch_size}, n_grad_samples={self.n_grad_samples}"
-                    )
+                key, subkey = jr.split(key)
+                elbo = self.compute_elbo((x, y), n_samples=self.n_elbo_samples, key=subkey)
+                elbo_values.append(elbo)
                 
                 if verbose:
-                    epoch_time = time.time() - epoch_start_time
-                    print(f"Epoch {epoch+1}/{n_epochs}, ELBO: {current_elbo:.4f}, "
-                          f"Epoch Time: {epoch_time:.2f}s, Total Time: {time.time() - start_time:.2f}s")
+                    print(f"Epoch {epoch}: ELBO = {elbo:.4f}")
         
         return elbo_values
     
-    def predict(self, x_test, n_samples=100):
+    def predict(self, x, n_samples=100, key=None):
         """
-        Make predictions with uncertainty estimates
+        Predict class probabilities for input data.
         
         Args:
-            x_test: Test input data
-            n_samples: Number of MC samples for prediction
+            x: Input features
+            n_samples: Number of Monte Carlo samples
+            key: PRNG key for sampling
             
         Returns:
-            y_pred_mean: Mean of predicted probabilities
-            y_pred_std: Standard deviation of predicted probabilities
+            Tuple of (mean_probs, std_probs)
         """
-        # Generate random key
-        self.rng, key = jr.split(self.rng)
+        # Get PRNG key
+        if key is None:
+            key = self.rng
+        key, sample_key = jr.split(key)
         
         # Sample from variational posterior
-        z_samples, _ = self.variational_dist.sample(n_samples, key)
+        z_samples, _ = self.variational_dist.sample(n_samples=n_samples, key=sample_key)
         
-        # Make predictions for each sample
-        def predict_single(z):
-            return self.model.predict_proba(z, x_test)
+        # Ensure consistent shapes
+        if z_samples.ndim == 1:
+            z_samples = jnp.expand_dims(z_samples, 0)
         
-        # Apply prediction function to all samples
-        # Handle case where n_samples = 1
-        if n_samples == 1:
-             predictions = jnp.expand_dims(predict_single(z_samples), axis=0)
-        else:
-             predictions = jax.vmap(predict_single)(z_samples)
+        # Compute predictions for each sample
+        probs = jax.vmap(lambda z: self.model.predict_proba(z, x))(z_samples)
         
-        # Compute statistics
-        y_pred_mean = jnp.mean(predictions, axis=0)
-        y_pred_std = jnp.std(predictions, axis=0)
+        # Compute mean and standard deviation
+        mean_probs = jnp.mean(probs, axis=0)
+        std_probs = jnp.std(probs, axis=0)
         
-        return y_pred_mean, y_pred_std
+        return mean_probs, std_probs

@@ -1,7 +1,11 @@
 class VariationalDistribution:
     """Base class for variational distributions"""
     
-    def sample(self, n_samples=1):
+    def __init__(self):
+        """Initialize the variational distribution"""
+        pass
+    
+    def sample(self, n_samples=1, key=None):
         """Sample from the variational distribution"""
         raise NotImplementedError
         
@@ -10,11 +14,15 @@ class VariationalDistribution:
         raise NotImplementedError
         
     def get_params(self):
-        """Get the current variational parameters"""
+        """Get distribution parameters"""
         raise NotImplementedError
         
     def set_params(self, params):
-        """Set new variational parameters"""
+        """Set distribution parameters"""
+        raise NotImplementedError
+    
+    def natural_gradient_update(self, targets, beta):
+        """Update parameters using natural gradient"""
         raise NotImplementedError
 
 class BayesianModel:
@@ -45,17 +53,42 @@ class VariationalInference:
     """Base class for variational inference algorithms"""
     
     def __init__(self, model, variational_dist):
+        """
+        Initialize the variational inference algorithm.
+        
+        Args:
+            model: Bayesian model
+            variational_dist: Variational distribution
+        """
         self.model = model
         self.variational_dist = variational_dist
+    
+    def fit(self, data, n_epochs=500, batch_size=32, beta=0.01, verbose=True):
+        """
+        Fit the model using variational inference.
         
-    def compute_elbo(self, data):
-        """Compute evidence lower bound"""
+        Args:
+            data: Tuple of (x, y) data
+            n_epochs: Number of epochs
+            batch_size: Batch size
+            beta: Step size
+            verbose: Whether to print progress
+            
+        Returns:
+            List of ELBO values during training
+        """
         raise NotImplementedError
+    
+    def predict(self, x, n_samples=100, key=None):
+        """
+        Predict class probabilities for input data.
         
-    def update_step(self, data, **kwargs):
-        """Perform a single update step"""
-        raise NotImplementedError
-        
-    def fit(self, data, **kwargs):
-        """Fit the variational distribution to the posterior"""
+        Args:
+            x: Input features
+            n_samples: Number of Monte Carlo samples
+            key: PRNG key for sampling
+            
+        Returns:
+            Tuple of (mean_probs, std_probs)
+        """
         raise NotImplementedError

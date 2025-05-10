@@ -1,1 +1,2 @@
 from .student_t import StudentTDistribution
+from .normal_wishart import NormalWishartDistribution
