@@ -36,7 +36,26 @@ python bayesian_logistic.py --dataset breast_cancer --epochs 500 --batch_size 64
 python bayesian_logistic.py --dataset breast_cancer --config path/to/config.json
 ```
 
-### Command Line Arguments
+### Normal-Wishart Implementation 
+
+We also provide an implementation using Normal-Wishart approximation:
+
+1. **Default run with synthetic data**:
+```bash
+python bayesian_logistic_nw.py
+```
+
+2. **With specific dataset**:
+```bash
+python bayesian_logistic_nw.py --dataset breast_cancer
+```
+
+3. **With custom parameters**:
+```bash
+python bayesian_logistic_nw.py --dataset sonar --epochs 500 --batch_size 20 --beta 0.0005 --reduction UMAP
+```
+
+### Command Line Arguments (Both Implementations)
 
 - `--dataset`: Choose between "synthetic", "breast_cancer", or "sonar" (default: synthetic)
 - `--config`: Path to a custom config file
@@ -46,10 +65,15 @@ python bayesian_logistic.py --dataset breast_cancer --config path/to/config.json
 - `--reduction`: Dimensionality reduction method for visualization ("PCA", "t-SNE", or "UMAP")
 - `--seed`: Random seed for reproducibility (default: 42)
 
+For the Normal-Wishart implementation, additional parameters include:
+- `--kappa0`: Initial kappa value for the Normal-Wishart distribution
+- `--nu0`: Initial nu value for the Normal-Wishart distribution 
+
 ### Default Configurations
 
 The default configurations for each dataset are:
 
+For Student's t:
 ```python
 DEFAULT_CONFIG = {
     "synthetic": {
@@ -76,6 +100,36 @@ DEFAULT_CONFIG = {
 }
 ```
 
+For Normal-Wishart:
+```python
+DEFAULT_CONFIG = {
+    "synthetic": {
+        "n_epochs": 300,
+        "batch_size": 32,
+        "beta": 0.01,
+        "reduction_method": "PCA",
+        "kappa0": 0.01,
+        "nu0": None  # Will be set to dim + 3
+    },
+    "breast_cancer": {
+        "n_epochs": 300,
+        "batch_size": 64,
+        "beta": 0.00005,
+        "reduction_method": "t-SNE",
+        "kappa0": 0.01,
+        "nu0": None  # Will be set to dim + 3
+    },
+    "sonar": {
+        "n_epochs": 500,
+        "batch_size": 20,
+        "beta": 0.0005,
+        "reduction_method": "UMAP",
+        "kappa0": 0.01,
+        "nu0": None  # Will be set to dim + 3
+    }
+}
+```
+
 ### Output
 
 The results will be saved in a timestamped directory under `results/` with:
@@ -89,6 +143,11 @@ The results will be saved in a timestamped directory under `results/` with:
 ## Best results for each algo
 
 Lin's method:
-
-
+```bash
 python bayesian_logistic.py --dataset sonar --beta 0.0009 --batch_size 256
+```
+
+Normal-Wishart method:
+```bash
+python bayesian_logistic_nw.py --dataset sonar --beta 0.0005 --batch_size 20
+```
