@@ -95,22 +95,66 @@ class NormalWishartDistribution(VariationalDistribution):
     # ------------------------------------------------------------------
     # QNG‑specific helpers ---------------------------------------------
     # ------------------------------------------------------------------
-    def compute_update_targets(self, fn, fn_grad, fn_hess, N, mu_sample, Lambda_sample,
-                               *, stability_eps: float = 1e-6):
-        """Given stochastic gradients wrt *latent* variables (from the model),
-        construct the target expectation‑parameter values (θ*) that define the
-        horizontal natural‑gradient direction.  This follows Algorithm 2 in the
-        notes and Eqs. (16)–(19).
+    def compute_update_targets(self,
+                           f_fn, f_grad_fn, f_hess_fn,
+                           N, batch_z, batch_Lambda):
 
-        Parameters
-        ----------
-        fn       : function −log p(x|z)
-        fn_grad  : gradient of −log p(x|z) at the sample (∂/∂z)
-        fn_hess  : Hessian (we need the full matrix)
-        N        : full dataset size (for minibatch scaling)
-        mu_sample, Lambda_sample : one MC draw from q.
-        """
-        raise NotImplementedError("Not implemented")
+        S = batch_z.shape[0]               # minibatch size
+        d = self.dim
+        scale = N / S
+
+        # ------------------------------------------------------------------
+        # 1. evaluate model pieces
+        f_vals   = jax.vmap(f_fn)(batch_z)              # (S,)
+        grad_f   = jax.vmap(f_grad_fn)(batch_z)         # (S,d)
+        hess_f   = jax.vmap(f_hess_fn)(batch_z)         # (S,d,d)
+
+        # ------------------------------------------------------------------
+        # 2. likelihood gradients (vectorised MC)
+        g_mu_data      = scale * jnp.mean(grad_f, axis=0)
+        S_mats         = jax.vmap(jnp.linalg.inv)(batch_Lambda)
+        trSH           = jnp.einsum('sii->s', jnp.einsum('sij,sjk->sik', S_mats, hess_f))
+        g_kappa_data   = scale * (-0.5 / self.kappa ** 2) * jnp.mean(trSH)
+        Psi_inv        = jnp.linalg.inv(self.Psi)
+        score_Psi      = 0.5 * (Psi_inv @ batch_Lambda @ Psi_inv) - 0.5 * self.nu * Psi_inv
+        score_Psi      = score_Psi.reshape(S, d, d)
+        g_Psi_data     = scale * jnp.mean(f_vals[:, None, None] * score_Psi, axis=0)
+        g_Psi_data     = 0.5 * (g_Psi_data + g_Psi_data.T)
+        logdet_L       = jnp.linalg.slogdet(batch_Lambda)[1]
+        digamma_sum    = jnp.sum(digamma((self.nu + 1 - jnp.arange(1, d + 1)) / 2))
+        score_nu       = 0.5 * (logdet_L
+                                - d * jnp.log(2.)
+                                - jnp.linalg.slogdet(self.Psi)[1]
+                                - digamma_sum)
+        g_nu_data      = scale * jnp.mean(f_vals * score_nu)
+
+        # ------------------------------------------------------------------
+        # 3. add **prior** terms (Eqs. 29a–29d)
+        g_mu  = g_mu_data  - self.nu * self.Psi @ self.mu
+        g_kappa = (g_kappa_data
+                - 0.5 * d * (self.kappa - 1.) / self.kappa)
+        g_Psi = (g_Psi_data
+                + 0.5 * self.nu * (jnp.linalg.inv(self.Psi)
+                                    - jnp.outer(self.mu, self.mu)))
+        trigamma_d = mvtrigamma(self.nu / 2., d)
+        g_nu = (g_nu_data
+                + 0.5 * d
+                - 0.5 * self.mu @ (self.Psi @ self.mu)
+                - 0.25 * (self.nu - d - 1.) * trigamma_d)
+
+        # ------------------------------------------------------------------
+        # 4. θ‑space, horizontal projection
+        gθ1, gθ2, gθ3, gθ4 = self.chain_rule_standard_to_expectation_parameters(
+            g_mu, g_kappa, g_Psi, g_nu
+        )
+        gθ1, gθ2, gθ3, gθ4 = self.projection_on_horizontal_space(
+            gθ1, gθ2, gθ3, gθ4
+        )
+
+        return dict(target_theta1=gθ1,
+                    target_theta2=gθ2,
+                    target_theta3=gθ3,
+                    target_theta4=gθ4)
     
     def projection_on_horizontal_space(
         self,
