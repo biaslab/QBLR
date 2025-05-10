@@ -390,7 +390,7 @@ def run_blr_student_t_example(dataset, run_dir, config, log_file):
     log_message(log_file, f"Dataset has {n_features} features, {x_train.shape[0]} training samples")
     
     # Initialize model and variational distribution
-    model = BayesianLogisticRegression(input_dim=n_features, prior_a0=prior_a0)
+    model = BayesianLogisticRegression(input_dim=n_features)
     var_dist = StudentTDistribution(dim=param_dim, prior_a0=prior_a0)
     
     # Initialize natural gradient VI

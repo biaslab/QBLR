@@ -201,3 +201,55 @@ def test_natural_standard_parameter_conversion():
     assert jnp.allclose(theta2, theta2_restored, rtol=1e-5), f"theta2 mismatch: {theta2} vs {theta2_restored}"
     assert jnp.isclose(theta3, theta3_restored, rtol=1e-5), f"theta3 mismatch: {theta3} vs {theta3_restored}"
     assert jnp.isclose(theta4, theta4_restored, rtol=1e-5), f"theta4 mismatch: {theta4} vs {theta4_restored}"
+
+def test_marginal_mean_std():
+    """Test that marginal_mean_std returns correct values and shapes."""
+    # Initialize with some values
+    dim = 3
+    seed = 42
+    mu0 = jnp.array([1.0, -0.5, 2.0])
+    A = jnp.array([
+        [2.0, 0.5, 0.3],
+        [0.5, 3.0, 0.2],
+        [0.3, 0.2, 1.5]
+    ])
+    Psi0 = A @ A.T  # Ensure positive definite
+    kappa0 = 2.0
+    nu0 = 10.0
+    
+    dist = NormalWishartDistribution(dim=dim, mu0=mu0, Psi0=Psi0, kappa0=kappa0, nu0=nu0, seed=seed)
+    
+    # Get marginal mean and std
+    mean, std = dist.marginal_mean_std()
+    
+    # Check shapes
+    assert mean.shape == (dim,), f"mean shape should be ({dim},), got {mean.shape}"
+    assert std.shape == (dim,), f"std shape should be ({dim},), got {std.shape}"
+    
+    # Check mean value
+    assert jnp.allclose(mean, mu0), f"mean should be {mu0}, got {mean}"
+    
+    # Check std calculation - compare with manual calculation
+    df = nu0 - dim + 1
+    scale_matrix = (Psi0 * (kappa0 + 1)) / (kappa0 * df)
+    variance_factor = df / (df - 2)  # Since df = 10-3+1 = 8 > 2
+    expected_std = jnp.sqrt(jnp.diag(scale_matrix) * variance_factor)
+    
+    assert jnp.allclose(std, expected_std, rtol=1e-5), f"std should be {expected_std}, got {std}"
+    
+    # Also check Monte Carlo values
+    n_samples = 5000
+    key = random.PRNGKey(seed)
+    
+    # Sample weights
+    z_samples, _ = dist.sample(n_samples=n_samples, key=key)
+    
+    # Compute empirical mean and std
+    empirical_mean = jnp.mean(z_samples, axis=0)
+    empirical_std = jnp.std(z_samples, axis=0)
+    
+    # The empirical mean should be close to theoretical mean, up to sampling error
+    assert jnp.allclose(empirical_mean, mean, rtol=0.1), f"MC mean {empirical_mean} differs from theoretical {mean}"
+    
+    # The empirical std should be close to theoretical std, up to sampling error
+    assert jnp.allclose(empirical_std, std, rtol=0.15), f"MC std {empirical_std} differs from theoretical {std}"

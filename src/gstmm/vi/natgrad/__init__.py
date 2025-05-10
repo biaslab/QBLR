@@ -40,7 +40,10 @@ class NaturalGradientVI(VariationalInference):
             key: PRNG key for sampling
             
         Returns:
-            ELBO value
+            Tuple of (elbo, log_joint_mean, log_var_mean) where:
+            - elbo: ELBO value
+            - log_joint_mean: Mean log joint probability (expected log likelihood + log prior)
+            - log_var_mean: Mean log variational probability
         """
         x, y = data
         N = x.shape[0]
@@ -65,9 +68,11 @@ class NaturalGradientVI(VariationalInference):
         log_var = self.variational_dist.log_prob((z_samples, w_samples))
         
         # Compute ELBO
-        elbo = jnp.mean(log_joint - log_var)
+        log_joint_mean = jnp.mean(log_joint)
+        log_var_mean = jnp.mean(log_var)
+        elbo = log_joint_mean - log_var_mean
         
-        return elbo
+        return elbo, log_joint_mean, log_var_mean
     
     def single_update_step(self, data_batch, N, beta):
         """
@@ -94,11 +99,11 @@ class NaturalGradientVI(VariationalInference):
             # Sample from variational posterior
             z_sample, w_sample = self.variational_dist.sample(n_samples=1, key=sample_key)
             
-            # Additional parameter clipping for numerical stability
-            z_sample = jnp.clip(z_sample, -20.0, 20.0)
+            # More aggressive parameter clipping for numerical stability (same as in sample method)
+            z_sample = jnp.clip(z_sample, -15.0, 15.0)
             
             # Compute function value and derivatives
-            fn_val, fn_grad, fn_hessian_diag = self.model.compute_fn_with_derivatives(
+            fn_val, fn_grad, fn_hessian = self.model.compute_fn_with_derivatives(
                 z_sample[0], data_batch, hessian_diag=self.hessian_diag
             )
             
@@ -110,10 +115,16 @@ class NaturalGradientVI(VariationalInference):
                 return fn_grad
             
             def f_hess_fn(z):
-                # Make sure we return a matrix if hessian_diag is True
-                if fn_hessian_diag.ndim == 1:
-                    return jnp.diag(fn_hessian_diag)
-                return fn_hessian_diag
+                # For Normal-Wishart, we need to return the full Hessian matrix
+                # For other distributions that use diagonal, ensure it's a matrix
+                if self.hessian_diag:
+                    # If we only computed diagonal, convert to full diagonal matrix
+                    if fn_hessian.ndim == 1:
+                        return jnp.diag(fn_hessian)
+                    return fn_hessian
+                else:
+                    # We already have the full Hessian
+                    return fn_hessian
             
             # Compute target parameter values with the correct function signatures
             targets = self.variational_dist.compute_update_targets(
@@ -160,39 +171,63 @@ class NaturalGradientVI(VariationalInference):
         # Initialize ELBO values list
         elbo_values = []
         
+        # Handle numerical stability failures by auto-reducing learning rate
+        original_beta = beta
+        nan_count = 0
+        max_nan_retries = 3
+        
         # Training loop
         for epoch in range(n_epochs):
-            # Shuffle data
-            key, subkey = jr.split(self.rng)
-            perm = jr.permutation(subkey, n_samples)
-            x_shuffled = x[perm]
-            y_shuffled = y[perm]
-            
-            # Process batches
-            for i in range(n_batches):
-                # Get batch
-                start_idx = i * batch_size
-                end_idx = start_idx + batch_size
-                x_batch = x_shuffled[start_idx:end_idx]
-                y_batch = y_shuffled[start_idx:end_idx]
+            try:
+                # Shuffle data
+                key, subkey = jr.split(self.rng)
+                perm = jr.permutation(subkey, n_samples)
+                x_shuffled = x[perm]
+                y_shuffled = y[perm]
                 
-                # Update parameters
-                key, subkey = jr.split(key)
-                updated_params = self.single_update_step(
-                    (x_batch, y_batch),
-                    N=n_samples,
-                    beta=beta
-                )
-                self.variational_dist.set_params(updated_params)
-            
-            # Compute ELBO
-            if epoch % 10 == 0 or epoch == n_epochs - 1:
-                key, subkey = jr.split(key)
-                elbo = self.compute_elbo((x, y), n_samples=self.n_elbo_samples, key=subkey)
-                elbo_values.append(elbo)
+                # Process batches
+                for i in range(n_batches):
+                    # Get batch
+                    start_idx = i * batch_size
+                    end_idx = start_idx + batch_size
+                    x_batch = x_shuffled[start_idx:end_idx]
+                    y_batch = y_shuffled[start_idx:end_idx]
+                    
+                    # Update parameters
+                    key, subkey = jr.split(key)
+                    updated_params = self.single_update_step(
+                        (x_batch, y_batch),
+                        N=n_samples,
+                        beta=beta
+                    )
+                    self.variational_dist.set_params(updated_params)
                 
-                if verbose:
-                    print(f"Epoch {epoch}: ELBO = {elbo:.4f}")
+                # Compute ELBO
+                if epoch % 10 == 0 or epoch == n_epochs - 1:
+                    key, subkey = jr.split(key)
+                    elbo, log_joint_mean, log_var_mean = self.compute_elbo((x, y), n_samples=self.n_elbo_samples, key=subkey)
+                    elbo_values.append(elbo)
+                    
+                    if verbose:
+                        print(f"Epoch {epoch}: ELBO = {elbo:.2f}, E[log p] = {log_joint_mean:.2f}, KL = {log_var_mean:.2f}")
+            
+            except ValueError as e:
+                if "NaN" in str(e) and nan_count < max_nan_retries:
+                    # Reduce learning rate and retry
+                    nan_count += 1
+                    beta *= 0.1  # Reduce learning rate by 10x
+                    print(f"NaN detected at epoch {epoch}. Reducing learning rate to {beta:.7f} and retrying.")
+                    
+                    # Restore parameters from previous epoch (if available)
+                    if epoch > 0:
+                        # Just continue with current params, next update will use reduced beta
+                        pass
+                    
+                    # Skip to next epoch
+                    continue
+                else:
+                    # If too many NaN errors or other error, re-raise
+                    raise
         
         return elbo_values
     

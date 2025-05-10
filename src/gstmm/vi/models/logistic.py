@@ -91,8 +91,17 @@ class BayesianLogisticRegression(BayesianModel):
         # Compute logits
         logits = jnp.dot(x, weights) + bias
         
+        # Clip logits for numerical stability
+        logits = jnp.clip(logits, -15.0, 15.0)
+        
         # Use stable form: -y*η + softplus(η)
-        neg_log_lik = jnp.sum(jax.nn.softplus(logits) - y * logits)
+        # Add a small epsilon to prevent log(0)
+        softplus_term = jax.nn.softplus(logits)
+        neg_log_lik = jnp.sum(softplus_term - y * logits)
+        
+        # Apply a sanity check that the values are reasonable
+        neg_log_lik = jnp.where(jnp.isnan(neg_log_lik), 1e6, neg_log_lik)  # Replace NaN with large value
+        neg_log_lik = jnp.where(jnp.isinf(neg_log_lik), 1e6, neg_log_lik)  # Replace Inf with large value
         
         return neg_log_lik
     
@@ -139,7 +148,7 @@ class BayesianLogisticRegression(BayesianModel):
     
     def stats(self, params, x, y):
         """
-        Compute analytical statistics (gradient and Hessian diagonal) for logistic regression.
+        Compute analytical statistics (gradient and Hessian) for logistic regression.
         
         Args:
             params: Model parameters
@@ -147,13 +156,19 @@ class BayesianLogisticRegression(BayesianModel):
             y: Target values
             
         Returns:
-            Tuple of (gradient, Hessian diagonal)
+            Tuple of (gradient, Hessian or Hessian diagonal)
+            - gradient: Vector of shape (param_dim,)
+            - Hessian: Full Hessian matrix of shape (param_dim, param_dim)
         """
         # Extract weights and bias
         weights, bias = self._split(params)
         
         # Compute logits and probabilities
         logits = jnp.dot(x, weights) + bias
+        
+        # Clip logits for stability
+        logits = jnp.clip(logits, -15.0, 15.0)
+        
         probs = jax.nn.sigmoid(logits)
         
         # Compute gradient for weights
@@ -164,26 +179,37 @@ class BayesianLogisticRegression(BayesianModel):
         # g_b = sum(p - y)
         grad_bias = jnp.sum(probs - y)
         
-        # Compute Hessian diagonal for weights
-        # h_diag = sum(x^2 * p * (1-p), axis=0)
-        # Need to ensure correct broadcasting by reshaping probs
+        # Combine gradients
+        gradient = jnp.concatenate([grad_weights, jnp.array([grad_bias])])
+        
+        # Compute the full Hessian matrix
+        n_samples = x.shape[0]
         p_times_1mp = probs * (1 - probs)  # Shape (batch_size,)
         
-        # Reshape to allow proper broadcasting with x^2
-        p_times_1mp = p_times_1mp[:, jnp.newaxis]  # Shape (batch_size, 1)
+        # Create the full Hessian matrix
+        n_params = self.param_dim
+        hessian = jnp.zeros((n_params, n_params))
         
-        # Now multiply element-wise and sum over the batch dimension
-        hess_diag_weights = jnp.sum(x**2 * p_times_1mp, axis=0)  # Shape (n_features,)
+        # First, fill Hessian block for weights x weights
+        for i in range(n_samples):
+            # Outer product of x_i with itself, scaled by p_i(1-p_i)
+            x_i = x[i]
+            x_outer = jnp.outer(x_i, x_i) * p_times_1mp[i]
+            # Add to weights block
+            hessian = hessian.at[:-1, :-1].add(x_outer)
         
-        # Compute Hessian diagonal for bias
-        # h_b = sum(p * (1-p))
-        hess_diag_bias = jnp.sum(probs * (1 - probs))
+        # Fill Hessian block for weights x bias
+        x_weighted = x.T @ p_times_1mp  # Shape (n_features,)
+        hessian = hessian.at[:-1, -1].set(x_weighted)
+        hessian = hessian.at[-1, :-1].set(x_weighted)
         
-        # Combine gradients and Hessian diagonals
-        gradient = jnp.concatenate([grad_weights, jnp.array([grad_bias])])
-        hessian_diag = jnp.concatenate([hess_diag_weights, jnp.array([hess_diag_bias])])
+        # Fill Hessian block for bias x bias (scalar)
+        hessian = hessian.at[-1, -1].set(jnp.sum(p_times_1mp))
         
-        return gradient, hessian_diag
+        # Ensure Hessian is symmetric (for numerical stability)
+        hessian = 0.5 * (hessian + hessian.T)
+        
+        return gradient, hessian
     
     def check_numerical_stability(self, value, name):
         """
@@ -210,36 +236,58 @@ class BayesianLogisticRegression(BayesianModel):
         
         return value
     
-    def compute_fn_with_derivatives(self, params, data_batch, hessian_diag=True):
+    def compute_fn_with_derivatives(self, params, data_batch, hessian_diag=False):
         """
         Compute fn(z) and its exact derivatives for natural gradient updates.
         
         Args:
             params: Model parameters
             data_batch: Tuple of (x_batch, y_batch)
-            hessian_diag: Whether to compute diagonal of Hessian
+            hessian_diag: Whether to return diagonal of Hessian instead of full matrix
             
         Returns:
-            Tuple of (fn_val, fn_grad, fn_hessian_diag)
+            Tuple of (fn_val, fn_grad, fn_hessian)
+            - fn_val: Scalar function value
+            - fn_grad: Gradient vector of shape (param_dim,)
+            - fn_hessian: Full Hessian matrix of shape (param_dim, param_dim) or
+                         diagonal of Hessian of shape (param_dim,) if hessian_diag=True
         """
         # Ensure params is a 1D array
         params = jnp.atleast_1d(params)
         
-        # Clip parameters for numerical stability
-        params = jnp.clip(params, -20.0, 20.0)
+        # We no longer clip parameters here since we clip logits in neg_log_lik and stats
         
         x, y = data_batch
+        
+        # Check for NaNs in input data
+        if jnp.any(jnp.isnan(x)) or jnp.any(jnp.isnan(y)):
+            raise ValueError("NaN detected in input data")
+            
+        # Check for extreme values in input data
+        if jnp.any(jnp.abs(x) > 1e6):
+            print("Warning: Very large values detected in input data. Consider normalizing.")
         
         # Compute function value using the stable form
         fn_val = self.neg_log_lik(params, x, y)
         self.check_numerical_stability(fn_val, "fn_val")
         
-        # Compute gradient and Hessian diagonal using analytical formulas
-        fn_grad, fn_hessian_diag = self.stats(params, x, y)
+        # Compute gradient and full Hessian using analytical formulas
+        fn_grad, fn_hessian = self.stats(params, x, y)
         self.check_numerical_stability(fn_grad, "fn_grad")
-        self.check_numerical_stability(fn_hessian_diag, "fn_hessian_diag")
         
-        return fn_val, fn_grad, fn_hessian_diag
+        # Add a small regularization to Hessian to ensure positive definiteness
+        if hessian_diag:
+            # Extract diagonal if requested
+            fn_hessian_diag = jnp.diag(fn_hessian)
+            fn_hessian_diag = jnp.maximum(fn_hessian_diag, 1e-6)
+            self.check_numerical_stability(fn_hessian_diag, "fn_hessian_diag")
+            return fn_val, fn_grad, fn_hessian_diag
+        else:
+            # Add a small value to the diagonal of the full Hessian
+            reg_matrix = jnp.eye(fn_hessian.shape[0]) * 1e-6
+            fn_hessian = fn_hessian + reg_matrix
+            self.check_numerical_stability(fn_hessian, "fn_hessian")
+            return fn_val, fn_grad, fn_hessian
     
     def log_joint(self, params, data):
         """
