@@ -60,7 +60,11 @@ def test_sufficient_statistics_match_closed_form(dim, samples):
     
     for _ in range(samples):
         key, sub = random.split(key)
-        mu_s, Lambda_s = dist.sample(key=sub)
+        mu_s, Lambda_s = dist.sample(key=sub)  # Now returns (1, dim) and (1, dim, dim)
+        
+        # Extract the first sample
+        mu_s = mu_s[0]       # Extract (dim,) from (1, dim)
+        Lambda_s = Lambda_s[0]  # Extract (dim, dim) from (1, dim, dim)
         
         t1 = Lambda_s @ mu_s
         t2 = Lambda_s

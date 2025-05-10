@@ -94,19 +94,33 @@ class NaturalGradientVI(VariationalInference):
             # Sample from variational posterior
             z_sample, w_sample = self.variational_dist.sample(n_samples=1, key=sample_key)
             
-            # Ensure consistent shapes
-            if z_sample.ndim == 1:
-                z_sample = jnp.expand_dims(z_sample, 0)
-                w_sample = jnp.expand_dims(w_sample, 0)
+            # Additional parameter clipping for numerical stability
+            z_sample = jnp.clip(z_sample, -20.0, 20.0)
             
             # Compute function value and derivatives
             fn_val, fn_grad, fn_hessian_diag = self.model.compute_fn_with_derivatives(
                 z_sample[0], data_batch, hessian_diag=self.hessian_diag
             )
             
-            # Compute target parameter values
+            # Define functions that return the precomputed values
+            def f_fn(z):
+                return fn_val
+            
+            def f_grad_fn(z):
+                return fn_grad
+            
+            def f_hess_fn(z):
+                # Make sure we return a matrix if hessian_diag is True
+                if fn_hessian_diag.ndim == 1:
+                    return jnp.diag(fn_hessian_diag)
+                return fn_hessian_diag
+            
+            # Compute target parameter values with the correct function signatures
             targets = self.variational_dist.compute_update_targets(
-                fn_val, fn_grad, fn_hessian_diag, N, z_sample[0], w_sample[0]
+                f_fn, f_grad_fn, f_hess_fn, 
+                N=N,
+                n_samples=1,  # We're working with a single sample
+                key=sample_key
             )
             
             if targets is not None:
@@ -201,10 +215,6 @@ class NaturalGradientVI(VariationalInference):
         
         # Sample from variational posterior
         z_samples, _ = self.variational_dist.sample(n_samples=n_samples, key=sample_key)
-        
-        # Ensure consistent shapes
-        if z_samples.ndim == 1:
-            z_samples = jnp.expand_dims(z_samples, 0)
         
         # Compute predictions for each sample
         probs = jax.vmap(lambda z: self.model.predict_proba(z, x))(z_samples)

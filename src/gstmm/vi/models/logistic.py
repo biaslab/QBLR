@@ -21,6 +21,18 @@ class BayesianLogisticRegression(BayesianModel):
         self.input_dim = input_dim
         self.param_dim = input_dim + 1  # weights + bias
     
+    def _split(self, params):
+        """
+        Split parameters into weights and bias.
+        
+        Args:
+            params: Model parameters
+            
+        Returns:
+            Tuple of (weights, bias)
+        """
+        return params[:-1], params[-1]
+    
     def sigmoid(self, x):
         """
         Sigmoid activation function.
@@ -31,7 +43,7 @@ class BayesianLogisticRegression(BayesianModel):
         Returns:
             Sigmoid of input values
         """
-        return 1.0 / (1.0 + jnp.exp(-x))
+        return jax.nn.sigmoid(x)
     
     def predict_proba(self, params, x):
         """
@@ -48,8 +60,7 @@ class BayesianLogisticRegression(BayesianModel):
         params = jnp.atleast_1d(params)
         
         # Extract weights and bias
-        weights = params[:-1]
-        bias = params[-1]
+        weights, bias = self._split(params)
         
         # Compute logits
         logits = jnp.dot(x, weights) + bias
@@ -58,6 +69,32 @@ class BayesianLogisticRegression(BayesianModel):
         probs = self.sigmoid(logits)
         
         return probs
+    
+    def neg_log_lik(self, params, x, y):
+        """
+        Compute stable negative log likelihood: -log p(y|x,θ) summed over a minibatch.
+        
+        Args:
+            params: Model parameters
+            x: Input features
+            y: Target values
+            
+        Returns:
+            Negative log likelihood value
+        """
+        # Ensure params is a 1D array
+        params = jnp.atleast_1d(params)
+        
+        # Extract weights and bias
+        weights, bias = self._split(params)
+        
+        # Compute logits
+        logits = jnp.dot(x, weights) + bias
+        
+        # Use stable form: -y*η + softplus(η)
+        neg_log_lik = jnp.sum(jax.nn.softplus(logits) - y * logits)
+        
+        return neg_log_lik
     
     def log_likelihood(self, params, data):
         """
@@ -72,19 +109,8 @@ class BayesianLogisticRegression(BayesianModel):
         """
         x, y = data
         
-        # Ensure params is a 1D array
-        params = jnp.atleast_1d(params)
-        
-        # Compute probabilities
-        probs = self.predict_proba(params, x)
-        
-        # Compute log likelihood
-        log_likelihood = jnp.sum(
-            y * jnp.log(probs + 1e-10) + 
-            (1 - y) * jnp.log(1 - probs + 1e-10)
-        )
-        
-        return log_likelihood
+        # Use negative of the stable negative log likelihood
+        return -self.neg_log_lik(params, x, y)
     
     def log_prior(self, params):
         """
@@ -108,11 +134,56 @@ class BayesianLogisticRegression(BayesianModel):
         """
         x, y = data
         
-        # Ensure params is a 1D array
-        params = jnp.atleast_1d(params)
+        # Use the stable negative log likelihood
+        return self.neg_log_lik(params, x, y)
+    
+    def stats(self, params, x, y):
+        """
+        Compute analytical statistics (gradient and Hessian diagonal) for logistic regression.
         
-        # Compute negative log likelihood
-        return -self.log_likelihood(params, (x, y))
+        Args:
+            params: Model parameters
+            x: Input features
+            y: Target values
+            
+        Returns:
+            Tuple of (gradient, Hessian diagonal)
+        """
+        # Extract weights and bias
+        weights, bias = self._split(params)
+        
+        # Compute logits and probabilities
+        logits = jnp.dot(x, weights) + bias
+        probs = jax.nn.sigmoid(logits)
+        
+        # Compute gradient for weights
+        # g = x.T @ (p - y)
+        grad_weights = x.T @ (probs - y)
+        
+        # Compute gradient for bias
+        # g_b = sum(p - y)
+        grad_bias = jnp.sum(probs - y)
+        
+        # Compute Hessian diagonal for weights
+        # h_diag = sum(x^2 * p * (1-p), axis=0)
+        # Need to ensure correct broadcasting by reshaping probs
+        p_times_1mp = probs * (1 - probs)  # Shape (batch_size,)
+        
+        # Reshape to allow proper broadcasting with x^2
+        p_times_1mp = p_times_1mp[:, jnp.newaxis]  # Shape (batch_size, 1)
+        
+        # Now multiply element-wise and sum over the batch dimension
+        hess_diag_weights = jnp.sum(x**2 * p_times_1mp, axis=0)  # Shape (n_features,)
+        
+        # Compute Hessian diagonal for bias
+        # h_b = sum(p * (1-p))
+        hess_diag_bias = jnp.sum(probs * (1 - probs))
+        
+        # Combine gradients and Hessian diagonals
+        gradient = jnp.concatenate([grad_weights, jnp.array([grad_bias])])
+        hessian_diag = jnp.concatenate([hess_diag_weights, jnp.array([hess_diag_bias])])
+        
+        return gradient, hessian_diag
     
     def check_numerical_stability(self, value, name):
         """
@@ -154,34 +225,19 @@ class BayesianLogisticRegression(BayesianModel):
         # Ensure params is a 1D array
         params = jnp.atleast_1d(params)
         
-        # Define fn as a function of the parameter vector
-        def fn(p):
-            return self.compute_fn(p, data_batch)
+        # Clip parameters for numerical stability
+        params = jnp.clip(params, -20.0, 20.0)
         
-        # Compute value
-        fn_val = fn(params)
+        x, y = data_batch
+        
+        # Compute function value using the stable form
+        fn_val = self.neg_log_lik(params, x, y)
         self.check_numerical_stability(fn_val, "fn_val")
         
-        # Compute gradient
-        fn_grad = jax.grad(fn)(params)
+        # Compute gradient and Hessian diagonal using analytical formulas
+        fn_grad, fn_hessian_diag = self.stats(params, x, y)
         self.check_numerical_stability(fn_grad, "fn_grad")
-        
-        # Compute diagonal of the Hessian using JAX's jacfwd and jacrev
-        # This avoids the need for explicit loops while ensuring we get scalar gradients
-        def grad_function(p):
-            return jax.grad(fn)(p)
-        
-        # Compute the Jacobian of the gradient function
-        # The diagonal of this Jacobian is the diagonal of the Hessian
-        try:
-            hessian = jax.jacfwd(grad_function)(params)
-            fn_hessian_diag = jnp.diag(hessian)
-            self.check_numerical_stability(fn_hessian_diag, "fn_hessian_diag")
-        except Exception as e:
-            print(f"Error computing Hessian: {e}")
-            # Fallback to a simpler diagonal approximation
-            print("Using fallback Hessian approximation")
-            fn_hessian_diag = jnp.ones_like(params) * 0.1
+        self.check_numerical_stability(fn_hessian_diag, "fn_hessian_diag")
         
         return fn_val, fn_grad, fn_hessian_diag
     

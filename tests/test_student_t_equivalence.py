@@ -102,7 +102,7 @@ def test_normal_wishart_student_t_equivalence():
             key, sample_key = random.split(key)
             # Sample z and Λ, but only keep z (marginalizing out Λ)
             z, _ = dist.sample(key=sample_key)
-            samples.append(z)
+            samples.append(z[0])  # Extract the first element since sample now always returns a batch
         
         z_samples.append(jnp.array(samples))
         
@@ -224,8 +224,8 @@ def test_normal_wishart_scale_invariance_fixed_seed():
         for _ in range(num_samples):
             sample_key, subkey = random.split(sample_key)
             z, Lambda = dist.sample(key=subkey)
-            z_batch.append(z)
-            lambda_batch.append(Lambda)
+            z_batch.append(z[0])  # Extract the first element since sample now always returns a batch
+            lambda_batch.append(Lambda[0])  # Extract the first element
         
         z_samples.append(jnp.array(z_batch))
         lambda_samples.append(jnp.array(lambda_batch))

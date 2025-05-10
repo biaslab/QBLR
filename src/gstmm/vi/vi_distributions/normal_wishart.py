@@ -70,12 +70,18 @@ class NormalWishartDistribution(VariationalDistribution):
             
         Returns:
             Tuple of (z, Lambda) samples, where:
-            - z is of shape (n_samples, dim) or (dim,) if n_samples=1
-            - Lambda is of shape (n_samples, dim, dim) or (dim, dim) if n_samples=1
+            - z is of shape (n_samples, dim)
+            - Lambda is of shape (n_samples, dim, dim)
         """
         # Get PRNG key
         if key is None:
             key = self.prng
+        
+        # Ensure key is a proper PRNGKey
+        if hasattr(key, 'shape') and key.shape != (2,):
+            # If key is not a proper shape, generate a new one
+            raise ValueError("Invalid key shape")
+        
         key, sample_key = random.split(key)
         
         # Handle n_samples if it's a JAX array
@@ -97,11 +103,17 @@ class NormalWishartDistribution(VariationalDistribution):
                 cov=jnp.linalg.inv(self.kappa * Lambda)
             )
             
+            # Clip parameters to prevent extremely large values
+            z = jnp.clip(z, -20.0, 20.0)
+            
             return z, Lambda
         
         # Handle single sample case
         if n_samples == 1:
             z, Lambda = single_sample(sample_key)
+            # Add the missing sample dimension
+            z = z[None, ...]                  # (1, d)
+            Lambda = Lambda[None, ...]        # (1, d, d)
             return z, Lambda
         
         # Handle multiple samples using vmap
@@ -301,7 +313,7 @@ class NormalWishartDistribution(VariationalDistribution):
         c = num / den                      # float64 scalar
 
         # back to original dtype
-        c = c.astype(g_theta1.dtype)
+        c = jnp.asarray(c, dtype=jnp.float32)
 
         g1_h = g_theta1 - c * lam1
         g2_h = g_theta2 + c * lam2         # sign because v₂ = −λ₂
@@ -450,38 +462,45 @@ class NormalWishartDistribution(VariationalDistribution):
 
     def natural_gradient_update(self, targets, beta):
         """
-        Update parameters using natural gradient.
+        Update parameters using natural gradient in theta space.
         
         Args:
-            targets: Dictionary of target parameter values
+            targets: Dictionary containing theta-space gradient targets
+                'target_theta1': First natural parameter gradient
+                'target_theta2': Second natural parameter gradient (matrix)
+                'target_theta3': Third natural parameter gradient (scalar)
+                'target_theta4': Fourth natural parameter gradient (scalar)
             beta: Step size
             
         Returns:
             Updated parameters
         """
-        # Extract target values
-        g_mu = targets['g_mu']
-        g_kappa = targets['g_kappa']
-        g_Psi = targets['g_Psi']
-        g_nu = targets['g_nu']
+        # Get current natural parameters
+        lambda1, lambda2, lambda3, lambda4 = self.standard_to_natural_parameters(
+            self.mu, self.Psi, self.kappa, self.nu
+        )
+        
+        # Update natural parameters with natural gradient
+        lambda1 += beta * targets['target_theta1']
+        lambda2 += beta * targets['target_theta2']
+        lambda3 += beta * targets['target_theta3']
+        lambda4 += beta * targets['target_theta4']
+        
+        # Convert back to standard parameters
+        mu_new, Psi_new, kappa_new, nu_new = self.natural_to_standard_parameters(
+            lambda1, lambda2, lambda3, lambda4
+        )
+        
+        # Clip parameters for stability
+        mu_new = jnp.clip(mu_new, -100.0, 100.0)
+        kappa_new = jnp.clip(kappa_new, 0.01, 1000.0)
+        nu_new = jnp.clip(nu_new, self.dim - 1 + 1e-6, 1000.0)
         
         # Update parameters
-        new_mu = self.mu + beta * g_mu
-        new_kappa = self.kappa + beta * g_kappa
-        new_Psi = self.Psi + beta * g_Psi
-        new_nu = self.nu + beta * g_nu
-        
-        # Ensure Psi remains symmetric
-        new_Psi = 0.5 * (new_Psi + new_Psi.T)
-        
-        # Ensure nu > dim - 1
-        new_nu = jnp.maximum(new_nu, self.dim - 1 + 1e-6)
-        
-        # Update parameters
-        self.mu = new_mu
-        self.kappa = new_kappa
-        self.Psi = new_Psi
-        self.nu = new_nu
+        self.mu = mu_new
+        self.kappa = kappa_new
+        self.Psi = Psi_new
+        self.nu = nu_new
         
         # Update digamma cache
         self._digamma_cache = digamma((self.nu + 1 - jnp.arange(1, self.dim + 1)) / 2)
@@ -536,7 +555,7 @@ def _wishart(key, nu, scale):
         scale: Scale matrix
         
     Returns:
-        Sample from Wishart(nu, scale) distribution
+        Sample from Wishart(ν, Ψ) distribution
     """
     d = scale.shape[0]
     key, k_chi, k_norm = random.split(key, 3)
