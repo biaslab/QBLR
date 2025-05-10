@@ -149,4 +149,90 @@ def test_chain_rule():
     assert g1_close, f"g1 error: {g1_abs_diff}"
     assert g2_close, f"g2 error: {g2_abs_diff}"
     assert g3_close, f"g3 error: {g3_abs_diff}"
-    assert g4_close, f"g4 error: {g4_abs_diff}" 
+    assert g4_close, f"g4 error: {g4_abs_diff}"
+
+
+def test_mc_estimators():
+    """Test MC estimators against closed-form solution for linear-Gaussian likelihood."""
+    import jax.numpy as jnp
+    from gstmm.vi.vi_distributions.normal_wishart import NormalWishartDistribution
+    
+    # Set up test parameters
+    dim = 2
+    n_samples = 10000
+    N = 100  # dataset size
+    scale = N / n_samples  # 0.1
+    
+    # Create variational distribution
+    dist = NormalWishartDistribution(dim=dim, seed=42)
+    
+    # Linear-Gaussian likelihood: f(z) = z^T A z + b^T z + c
+    A = jnp.array([[1.0, 0.5], [0.5, 2.0]])  # Hessian is constant 2A
+    b = jnp.array([1.0, -1.0])
+    c = 0.0
+    
+    def f_fn(z):
+        return z @ A @ z + b @ z + c
+    
+    def f_grad_fn(z):
+        return 2 * A @ z + b
+    
+    def f_hess_fn(z):
+        return 2 * A  # Constant Hessian
+    
+    # Get MC estimates (likelihood-only)
+    targets = dist.compute_update_targets(
+        f_fn=f_fn,
+        f_grad_fn=f_grad_fn,
+        f_hess_fn=f_hess_fn,
+        N=N,
+        n_samples=n_samples,
+        add_prior=False  # Get likelihood-only gradients
+    )
+    
+    # Compute closed-form solution in standard parameter space
+    # For linear-Gaussian likelihood f(z) = z^T A z + b^T z + c,
+    # the exact gradients of E_q[f(z)] are:
+    # ∇μ = 2Aμ + b
+    # ∇κ = -tr(A E_S) / κ²
+    # ∇Ψ = -(ν-d-1)/κ * E_S A E_S
+    # ∇ν = -tr(A E_S) / κ
+    # where E_S = Ψ⁻¹/(ν-d-1)
+    
+    # E[Lambda^-1] = Psi^-1 / (nu - dim - 1)
+    E_S = jnp.linalg.inv(dist.Psi) / (dist.nu - dim - 1.)
+    
+    # Correct analytic expressions (scaled by N/S)
+    expected_g_mu = scale * (2 * A @ dist.mu + b)
+    expected_g_kappa = scale * (-jnp.trace(A @ E_S) / dist.kappa**2)
+    expected_g_Psi = scale * (-(dist.nu - dim - 1) / dist.kappa * E_S @ A @ E_S)
+    expected_g_nu = scale * (
+        - jnp.trace(A @ E_S) / (dist.kappa * (dist.nu - dim - 1.0))
+    )
+    
+    # Transform expected gradients to theta space
+    expected_g_theta1, expected_g_theta2, expected_g_theta3, expected_g_theta4 = dist.chain_rule_standard_to_expectation_parameters(
+        expected_g_mu, expected_g_kappa, expected_g_Psi, expected_g_nu
+    )
+    
+    # Project to horizontal sub-space, just like compute_update_targets
+    expected_g_theta1, expected_g_theta2, expected_g_theta3, expected_g_theta4 = dist.projection_on_horizontal_space(
+        expected_g_theta1, expected_g_theta2, expected_g_theta3, expected_g_theta4
+    )
+    
+    # Compare MC estimates with expected values
+    # Use relatively large tolerance due to MC variance
+    rtol = 0.1
+    atol = 0.1
+    
+    # Get gradients from targets (already in theta space)
+    g_theta1 = targets['target_theta1']
+    g_theta2 = targets['target_theta2']
+    g_theta3 = targets['target_theta3']
+    g_theta4 = targets['target_theta4']
+    
+    # Check gradients in theta space
+    assert jnp.allclose(g_theta1, expected_g_theta1, rtol=rtol, atol=atol), "MC estimate of g_theta1 is incorrect"
+    assert jnp.allclose(g_theta2, expected_g_theta2, rtol=rtol, atol=atol), "MC estimate of g_theta2 is incorrect"
+    assert jnp.allclose(g_theta3, expected_g_theta3, rtol=rtol, atol=atol), "MC estimate of g_theta3 is incorrect"
+    assert jnp.allclose(g_theta4, expected_g_theta4, rtol=rtol, atol=atol), "MC estimate of g_theta4 is incorrect" 
