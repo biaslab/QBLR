@@ -123,6 +123,26 @@ def test_sufficient_statistics_match_closed_form(dim, samples):
     tol = 90.0 / jnp.sqrt(samples)
     assert max_err < tol, f"max |Δ|={max_err:.3e}  tol={tol:.3e}"
 
+@pytest.mark.parametrize("n_samples", [1, 5, 10])
+def test_sample_always_returns_leading_axis(n_samples):
+    """Test that sample method always returns tensors with a leading sample axis."""
+    # Initialize with some values
+    dim = 3
+    dist = NormalWishartDistribution(dim=dim, seed=42)
+    
+    # Sample with different n_samples values
+    key = random.PRNGKey(42)
+    z_samples, Lambda_samples = dist.sample(n_samples=n_samples, key=key)
+    
+    # Check shapes
+    assert z_samples.shape[0] == n_samples, f"z_samples shape should be ({n_samples}, {dim}), got {z_samples.shape}"
+    assert z_samples.ndim == 2, f"z_samples should be 2-dimensional, got {z_samples.ndim}"
+    assert z_samples.shape[1] == dim, f"z_samples shape should be ({n_samples}, {dim}), got {z_samples.shape}"
+    
+    assert Lambda_samples.shape[0] == n_samples, f"Lambda_samples shape should be ({n_samples}, {dim}, {dim}), got {Lambda_samples.shape}"
+    assert Lambda_samples.ndim == 3, f"Lambda_samples should be 3-dimensional, got {Lambda_samples.ndim}"
+    assert Lambda_samples.shape[1:] == (dim, dim), f"Lambda_samples shape should be ({n_samples}, {dim}, {dim}), got {Lambda_samples.shape}"
+
 def test_natural_standard_parameter_conversion():
     """Test that natural_to_standard_parameters and standard_to_natural_parameters are inverses."""
     # Initialize with some values
