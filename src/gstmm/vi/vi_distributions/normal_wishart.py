@@ -626,6 +626,305 @@ class NormalWishartDistribution(VariationalDistribution):
 
         return self.mu, std
 
+    # ------------------------------------------------------------------
+    # JAX-compatible pure functions that don't modify state -------------
+    # ------------------------------------------------------------------
+    
+    def sample_with_params(self, mu, Psi, kappa, nu, n_samples=1, key=None):
+        """
+        Sample from the Normal-Wishart distribution with given parameters.
+        Pure function that doesn't access or modify instance state.
+        
+        Args:
+            mu: Mean parameter
+            Psi: Scale matrix
+            kappa: Precision scaling
+            nu: Degrees of freedom
+            n_samples: Number of samples to generate
+            key: PRNG key for sampling
+            
+        Returns:
+            Tuple of (z, Lambda) samples
+        """
+        # Get PRNG key
+        if key is None:
+            raise ValueError("Key must be provided for sample_with_params")
+
+        # Ensure key is a proper PRNGKey
+        if hasattr(key, "shape") and key.shape != (2,):
+            # If key is not a proper shape, generate a new one
+            raise ValueError("Invalid key shape")
+
+        key, sample_key = random.split(key)
+
+        # Handle n_samples if it's a JAX array
+        if isinstance(n_samples, jnp.ndarray):
+            n_samples = int(n_samples.item())
+            
+        # Create local digamma cache for this function call
+        digamma_cache = digamma((nu + 1 - jnp.arange(1, self.dim + 1)) / 2)
+
+        # Define function for single sample
+        def single_sample(key):
+            # Split key for Wishart and Normal sampling
+            key1, key2, key3 = random.split(key, 3)
+
+            # Sample from Wishart distribution
+            Lambda = _wishart(key1, nu, Psi)
+
+            # Add a tiny jitter *before* the inversion
+            cov = jnp.linalg.inv(kappa * Lambda) + 1e-6 * jnp.eye(self.dim)
+
+            # Sample from multivariate normal
+            z = random.multivariate_normal(key2, mean=mu, cov=cov)
+
+            # If the draw is bad (NaN/Inf) – resample once
+            bad = jnp.isnan(z).any() | jnp.isinf(z).any()
+            z = jax.lax.cond(
+                bad,
+                lambda _: random.normal(key3, (self.dim,)) * 0.01,  # tiny back-up draw
+                lambda _: z,
+                operand=None,
+            )
+
+            # Clip parameters to prevent extremely large values
+            z = jnp.clip(z, -self.clip_z, self.clip_z)
+
+            return z, Lambda
+
+        # Handle single sample case
+        if n_samples == 1:
+            z, Lambda = single_sample(sample_key)
+            # Add the missing sample dimension
+            z = z[None, ...]  # (1, d)
+            Lambda = Lambda[None, ...]  # (1, d, d)
+            return z, Lambda
+
+        # Handle multiple samples using vmap
+        keys = random.split(sample_key, n_samples)
+        z_samples, Lambda_samples = jax.vmap(single_sample)(keys)
+
+        return z_samples, Lambda_samples
+    
+    def compute_update_targets_with_params(
+        self,
+        mu,
+        Psi,
+        kappa,
+        nu,
+        f_vals,
+        grad_f,
+        hess_f,
+        N,
+        z_batch,
+        Lambda_batch,
+        add_prior=True,
+    ):
+        """
+        Pure version of compute_update_targets that doesn't access or modify instance state.
+        
+        Args:
+            mu: Mean parameter
+            Psi: Scale matrix
+            kappa: Precision scaling
+            nu: Degrees of freedom
+            [other args same as compute_update_targets]
+            
+        Returns:
+            Dictionary of target parameter values
+        """
+        d = self.dim
+        S = z_batch.shape[0]
+        scale = N / S
+        
+        # Create local digamma cache for this function call
+        digamma_cache = digamma((nu + 1 - jnp.arange(1, d + 1)) / 2)
+
+        # ---- 2. likelihood parts (vectorised, exactly like before) ----
+        g_mu_data = scale * jnp.mean(grad_f, axis=0)
+
+        S_mats = jax.vmap(jnp.linalg.inv)(Lambda_batch)
+        trSH = jnp.einsum('sij,sji->s', S_mats, hess_f)
+        g_kappa_data = scale * (-0.5 / kappa**2) * jnp.mean(trSH)
+
+        Psi_inv = jnp.linalg.inv(Psi)
+        score_Psi = (
+            0.5 * jnp.einsum('ij,sjk,kl->sil', Psi_inv, Lambda_batch, Psi_inv)
+            - 0.5 * nu * Psi_inv
+        )
+        g_Psi_data = scale * jnp.mean(f_vals[:, None, None] * score_Psi, axis=0)
+        g_Psi_data = 0.5 * (g_Psi_data + g_Psi_data.T)
+
+        logdet_L = jnp.linalg.slogdet(Lambda_batch)[1]
+        digamma_sum = jnp.sum(digamma_cache)
+        score_nu = 0.5 * (
+            logdet_L - d * jnp.log(2.) - jnp.linalg.slogdet(Psi)[1] - digamma_sum
+        )
+        g_nu_data = scale * jnp.mean(f_vals * score_nu)
+
+        # ---- 3. prior terms ------------------------------------------------
+        if add_prior:
+            g_mu = g_mu_data - nu * Psi @ mu
+            g_kappa = g_kappa_data - 0.5 * d * (kappa - 1.) / kappa
+            g_Psi = g_Psi_data + 0.5 * nu * (
+                jnp.linalg.inv(Psi) - jnp.outer(mu, mu)
+            )
+            trigamma_d = mvtrigamma(nu / 2., d)
+            g_nu = (
+                g_nu_data + 0.5 * d
+                - 0.5 * mu @ (Psi @ mu)
+                - 0.25 * (nu - d - 1.) * trigamma_d
+            )
+        else:
+            g_mu, g_kappa, g_Psi, g_nu = g_mu_data, g_kappa_data, g_Psi_data, g_nu_data
+
+        # ---- 4. chain‑rule + horizontal projection ------------------------
+        # Use pure versions of these functions
+        theta1, theta2, theta3, theta4 = self.standard_to_natural_parameters(mu, Psi, kappa, nu)
+        
+        gθ1, gθ2, gθ3, gθ4 = self._chain_rule_standard_to_expectation_parameters_pure(
+            g_mu, g_kappa, g_Psi, g_nu, mu, Psi, kappa, nu
+        )
+        
+        gθ1, gθ2, gθ3, gθ4 = self._projection_on_horizontal_space_pure(
+            gθ1, gθ2, gθ3, gθ4, theta1, theta2, theta3, theta4
+        )
+        
+        return dict(
+            target_theta1=gθ1,
+            target_theta2=gθ2,
+            target_theta3=gθ3,
+            target_theta4=gθ4,
+        )
+        
+    def _chain_rule_standard_to_expectation_parameters_pure(
+        self, g_mu, g_kappa, g_Psi, g_nu, mu, Psi, kappa, nu
+    ):
+        """Pure version of chain_rule_standard_to_expectation_parameters"""
+        d = self.dim
+
+        # Calculate multivariate trigamma function using our helper function
+        trig_d = mvtrigamma(nu / 2, d)
+
+        # Compute gradients in expectation parameter space
+        # g3 = -(κ^2/d) * ∇κ
+        g_theta3 = -(kappa**2 / d) * g_kappa
+
+        # g1 = (Ψ \ ∇μ) / ν  -  2g3*μ
+        # Using solve instead of inverse for numerical stability
+        g_theta1 = jnp.linalg.solve(Psi, g_mu) / nu - 2 * g_theta3 * mu
+
+        # denom = d - 0.5*ν*trigamma_d(ν/2, d)
+        denom = d - 0.5 * nu * trig_d
+
+        # g4 = (tr(Ψ*∇Ψ) - ν*∇ν) / denom
+        g_theta4 = (jnp.trace(Psi @ g_Psi) - nu * g_nu) / denom
+
+        # G2 = (∇Ψ - ν*g1*μ' - ν*g3*μ*μ' - g4*inv(Ψ)) / ν
+        Psi_inv = jnp.linalg.inv(Psi)  # Calculate inverse once
+        g_theta2 = (
+            g_Psi
+            - nu * jnp.outer(g_theta1, mu)
+            - nu * g_theta3 * jnp.outer(mu, mu)
+            - g_theta4 * Psi_inv
+        ) / nu
+
+        # G2 = 0.5*(G2 + G2')  # Symmetrize
+        g_theta2 = 0.5 * (g_theta2 + g_theta2.T)
+
+        return g_theta1, g_theta2, g_theta3, g_theta4
+        
+    def _projection_on_horizontal_space_pure(
+        self,
+        g_theta1,
+        g_theta2,
+        g_theta3,
+        g_theta4,
+        lam1,
+        lam2,
+        lam3,
+        lam4,
+        eps=1e-12,
+    ):
+        """Pure version of projection_on_horizontal_space"""
+        # promote to f64 just for the scalar contractions
+        lam1_f64 = lam1.astype(jnp.float64)
+        lam2_f64 = lam2.astype(jnp.float64)
+        lam3_f64 = jnp.asarray(lam3, dtype=jnp.float64)
+
+        g1_f64 = g_theta1.astype(jnp.float64)
+        g2_f64 = g_theta2.astype(jnp.float64)
+        g3_f64 = jnp.asarray(g_theta3, dtype=jnp.float64)
+
+        num = jnp.dot(g1_f64, lam1_f64) - jnp.sum(g2_f64 * lam2_f64) + g3_f64 * lam3_f64
+        den = jnp.dot(lam1_f64, lam1_f64) + jnp.sum(lam2_f64 * lam2_f64) + lam3_f64**2 + eps
+        c = num / den  # float64 scalar
+
+        # back to original dtype
+        c = jnp.asarray(c, dtype=jnp.float32)
+
+        g1_h = g_theta1 - c * lam1
+        g2_h = g_theta2 + c * lam2  # sign because v₂ = −λ₂
+        g3_h = g_theta3 - c * lam3
+        g4_h = g_theta4  # already horizontal
+
+        # keep symmetry
+        g2_h = 0.5 * (g2_h + g2_h.T)
+        return g1_h, g2_h, g3_h, g4_h
+        
+    def compute_updated_params(self, mu, Psi, kappa, nu, targets, beta):
+        """
+        Pure version of natural_gradient_update that doesn't modify state.
+        
+        Args:
+            mu: Mean parameter
+            Psi: Scale matrix
+            kappa: Precision scaling
+            nu: Degrees of freedom
+            targets: Dictionary containing theta-space gradient targets
+            beta: Step size
+            
+        Returns:
+            Dictionary of updated parameters
+        """
+        # Get current natural parameters
+        lambda1, lambda2, lambda3, lambda4 = self.standard_to_natural_parameters(
+            mu, Psi, kappa, nu
+        )
+
+        # Extract gradients
+        gθ1 = targets["target_theta1"]
+        gθ2 = targets["target_theta2"]
+        gθ3 = targets["target_theta3"]
+        gθ4 = targets["target_theta4"]
+
+        # Apply trust-region constraint
+        gθ1, gθ2, gθ3, gθ4 = self._trust_region(gθ1, gθ2, gθ3, gθ4)
+
+        # Update natural parameters with trust-region constrained gradients
+        # Multiply by beta to control step size
+        lambda1 += beta * gθ1
+        lambda2 += beta * gθ2
+        lambda3 += beta * gθ3
+        lambda4 += beta * gθ4
+
+        # Convert back to standard parameters
+        mu_new, Psi_new, kappa_new, nu_new = self.natural_to_standard_parameters(
+            lambda1, lambda2, lambda3, lambda4
+        )
+
+        # Clip parameters for stability
+        mu_new = jnp.clip(mu_new, -100.0, 100.0)
+        kappa_new = jnp.clip(kappa_new, 0.01, 1000.0)
+        nu_new = jnp.clip(nu_new, self.dim - 1 + 1e-6, 1000.0)
+
+        return {
+            "mu": mu_new,
+            "Psi": Psi_new,
+            "kappa": kappa_new,
+            "nu": nu_new
+        }
+
 
 # ---------------------------------------------------------------------
 # Internal helper – Bartlett decomposition

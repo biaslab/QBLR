@@ -3,7 +3,7 @@ import jax.numpy as jnp
 import jax.random as jr
 
 from gstmm.vi.base import VariationalInference
-
+from functools import partial
 
 class NaturalGradientVI(VariationalInference):
     """
@@ -17,6 +17,7 @@ class NaturalGradientVI(VariationalInference):
         n_elbo_samples=10,
         n_grad_samples=5,
         hessian_diag=True,
+        clip_z=15.0,
     ):
         """
         Initialize the natural gradient VI algorithm.
@@ -33,6 +34,7 @@ class NaturalGradientVI(VariationalInference):
         self.n_grad_samples = n_grad_samples
         self.hessian_diag = hessian_diag
         self.rng = jr.PRNGKey(0)
+        self.clip_z = clip_z
 
     def compute_elbo(self, data, n_samples=10, key=None):
         """
@@ -81,96 +83,111 @@ class NaturalGradientVI(VariationalInference):
 
         return elbo, log_joint_mean, log_var_mean
 
+    # ---------------------------------------------------------------------
+# 1. Pure JIT‑compiled worker
+# ---------------------------------------------------------------------
+    @partial(jax.jit, static_argnums=0)               # 'self' is treated as static
+    def _single_update_step_impl(
+        self,
+        params,                                       # (mu, Psi, kappa, nu)
+        key,                                          # PRNGKey
+        data_batch,                                   # (x_batch, y_batch)
+        N,                                            # scalar DeviceArray
+        beta,                                         # scalar DeviceArray
+    ):
+        """One NGVI step – *no* Python side‑effects in here!"""
+        mu, Psi, kappa, nu = params
+        
+        # IMPORTANT: Don't modify self.variational_dist inside jitted code
+        # Instead, use the provided params directly
+        
+        # ------------------------------------------------------------
+        # 1. draw S samples  z, Λ  ~  q
+        # ------------------------------------------------------------
+        key, subkey = jr.split(key)
+        S           = self.n_grad_samples
+        
+        # Use the variational distribution functions directly with params
+        # instead of setting them in the object
+        z_batch, Λ_batch = self.variational_dist.sample_with_params(
+            mu, Psi, kappa, nu, n_samples=S, key=subkey
+        )
+        z_batch = jnp.clip(z_batch, -self.clip_z, self.clip_z)
+
+        # ------------------------------------------------------------
+        # 2. evaluate f, ∇f, ∇²f  for each sample (vectorised)
+        # ------------------------------------------------------------
+        def _f_with_derivs(z):
+            val, g, H = self.model.compute_fn_with_derivatives(
+                z, data_batch, hessian_diag=self.hessian_diag
+            )
+            H = jnp.diag(H) if H.ndim == 1 else H      # ensure full Hessian
+            return val, g, H
+
+        f_vals, grad_f, hess_f = jax.vmap(_f_with_derivs)(z_batch)
+        # shapes: (S,), (S,d), (S,d,d)
+
+        # ------------------------------------------------------------
+        # 3. natural‑gradient targets
+        # ------------------------------------------------------------
+        targets = self.variational_dist.compute_update_targets_with_params(
+            mu, Psi, kappa, nu,
+            f_vals=f_vals,
+            grad_f=grad_f,
+            hess_f=hess_f,
+            N=N,
+            z_batch=z_batch,
+            Lambda_batch=Λ_batch,
+        )
+
+        # ------------------------------------------------------------
+        # 4. apply natural‑gradient update in θ‑space - without mutating state
+        # ------------------------------------------------------------
+        # Instead of calling natural_gradient_update which mutates state,
+        # compute the updated parameters directly
+        new_params = self.variational_dist.compute_updated_params(
+            mu, Psi, kappa, nu, targets, beta
+        )
+
+        # Split the key once per outer call
+        return (
+            (new_params["mu"],
+            new_params["Psi"],
+            new_params["kappa"],
+            new_params["nu"]),
+            key,
+        )
+    
     def single_update_step(self, data_batch, N, beta):
         """
-        Perform a single natural gradient update step using averaged gradients.
+        Perform one natural‑gradient step and **mutate self in Python space**.
 
-        Args:
-            data_batch: Tuple of (x_batch, y_batch)
-            N: Total dataset size
-            beta: Step size
-
-        Returns:
-            Updated variational parameters
+        Parameters
+        ----------
+        data_batch : (x_batch, y_batch)
+        N          : int or DeviceArray
+        beta       : float or DeviceArray
         """
-        # Generate random key for this update step
-        key, subkey = jr.split(self.rng)
-
-        # Store target values from each sample
-        all_targets = []
-
-        for i in range(self.n_grad_samples):
-            # Split key for this sample
-            key, sample_key = jr.split(key)
-
-            # Sample from variational posterior
-            z_sample, w_sample = self.variational_dist.sample(
-                n_samples=1,
-                key=sample_key,
-            )
-
-            # More aggressive parameter clipping for numerical stability (same as in sample method)
-            z_sample = jnp.clip(z_sample, -15.0, 15.0)
-
-            # Compute function value and derivatives
-            fn_val, fn_grad, fn_hessian = self.model.compute_fn_with_derivatives(
-                z_sample[0],
-                data_batch,
-                hessian_diag=self.hessian_diag,
-            )
-
-            # Define functions that return the precomputed values
-            def f_fn(z):
-                return fn_val
-
-            def f_grad_fn(z):
-                return fn_grad
-
-            def f_hess_fn(z):
-                # For Normal-Wishart, we need to return the full Hessian matrix
-                # For other distributions that use diagonal, ensure it's a matrix
-                if self.hessian_diag:
-                    # If we only computed diagonal, convert to full diagonal matrix
-                    if fn_hessian.ndim == 1:
-                        return jnp.diag(fn_hessian)
-                    return fn_hessian
-                else:
-                    # We already have the full Hessian
-                    return fn_hessian
-
-            # Compute target parameter values with the correct function signatures
-            targets = self.variational_dist.compute_update_targets(
-                f_fn,
-                f_grad_fn,
-                f_hess_fn,
-                N=N,
-                n_samples=1,  # We're working with a single sample
-                key=sample_key,
-            )
-
-            if targets is not None:
-                all_targets.append(targets)
-
-        # If all target computations failed, skip update
-        if not all_targets:
-            print(
-                f"Warning: All {self.n_grad_samples} target computations failed in update step. Skipping update.",
-            )
-            return self.variational_dist.get_params()
-
-        # Average the computed targets
-        avg_targets = jax.tree_util.tree_map(
-            lambda *x: jnp.mean(jnp.stack(x), axis=0),
-            *all_targets,
+        # Pack current variational parameters and call the jitted worker
+        param_tuple = (
+            self.variational_dist.mu,
+            self.variational_dist.Psi,
+            self.variational_dist.kappa,
+            self.variational_dist.nu,
+        )
+        (mu_new, Psi_new, kappa_new, nu_new), self.rng = self._single_update_step_impl(
+            param_tuple,
+            self.rng,
+            data_batch,
+            jnp.asarray(N),     # make sure scalars are arrays inside jit
+            jnp.asarray(beta),
         )
 
-        # Apply the update
-        updated_params = self.variational_dist.natural_gradient_update(
-            avg_targets,
-            beta,
+        # Write them back to the distribution object
+        self.variational_dist.set_params(
+            dict(mu=mu_new, Psi=Psi_new, kappa=kappa_new, nu=nu_new)
         )
-
-        return updated_params
+        return self.variational_dist.get_params()
 
     def fit(
         self,

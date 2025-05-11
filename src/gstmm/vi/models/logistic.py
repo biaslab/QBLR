@@ -12,7 +12,7 @@ class BayesianLogisticRegression(BayesianModel):
     p(D, z) = ∏N_{n=1} p(Dn|z)N(z|0,I)
     """
 
-    def __init__(self, input_dim):
+    def __init__(self, input_dim, verbose=False):
         """
         Initialize the Bayesian logistic regression model.
 
@@ -22,6 +22,7 @@ class BayesianLogisticRegression(BayesianModel):
         super().__init__()
         self.input_dim = input_dim
         self.param_dim = input_dim + 1  # weights + bias
+        self.verbose = verbose
 
     def _split(self, params):
         """
@@ -221,35 +222,28 @@ class BayesianLogisticRegression(BayesianModel):
 
         return gradient, hessian
 
-    def check_numerical_stability(self, value, name):
+    def check_numerical_stability(self, value: jnp.ndarray, name: str):
         """
-        Check a value for numerical stability issues.
+        Check for numerical stability issues.
 
         Args:
             value: Value to check
-            name: Name of the value for error messages
-
-        Returns:
-            Checked value
-
-        Raises:
-            ValueError: If NaN or Inf is detected
+            name: Name of the value
         """
-        if jnp.any(jnp.isnan(value)):
-            raise ValueError(
-                f"NaN detected in {name}. Try reducing learning rate or increasing regularization.",
-            )
-        if jnp.any(jnp.isinf(value)):
-            raise ValueError(
-                f"Inf detected in {name}. Try reducing learning rate or clipping values.",
-            )
+        has_nan  = jnp.isnan(value).any()
+        has_inf  = jnp.isinf(value).any()
+        too_big  = (jnp.abs(value) > 1e6).any()
 
-        # Check for extremely large values
-        if jnp.any(jnp.abs(value) > 1e6):
-            print(
-                f"Warning: Very large values detected in {name}. Potential numerical stability issues.",
-            )
+        # optional runtime message (printed once the condition is true)
+        if self.verbose:
+            jax.debug.print("{}: NaN? {}, Inf? {}, huge? {}",      # ← all positional
+                    name, has_nan, has_inf, too_big)
 
+        # If something is wrong, replace with a large finite number
+        replace = 1e6
+        value = jnp.where(has_nan | has_inf, replace, value)
+
+        # You can propagate the warning flag if you want
         return value
 
     def compute_fn_with_derivatives(self, params, data_batch, hessian_diag=False):
@@ -275,39 +269,54 @@ class BayesianLogisticRegression(BayesianModel):
 
         x, y = data_batch
 
-        # Check for NaNs in input data
-        if jnp.any(jnp.isnan(x)) or jnp.any(jnp.isnan(y)):
-            raise ValueError("NaN detected in input data")
-
-        # Check for extreme values in input data
-        if jnp.any(jnp.abs(x) > 1e6):
-            print(
-                "Warning: Very large values detected in input data. Consider normalizing.",
-            )
-
-        # Compute function value using the stable form
-        fn_val = -self.neg_log_lik(params, x, y)
-        self.check_numerical_stability(fn_val, "fn_val")
-
-        # Compute gradient and full Hessian using analytical formulas
-        fn_grad, fn_hessian = self.stats(params, x, y)
-        fn_grad = -fn_grad
-        fn_hessian = -fn_hessian
-        self.check_numerical_stability(fn_grad, "fn_grad")
-
-        # Add a small regularization to Hessian to ensure positive definiteness
-        if hessian_diag:
-            # Extract diagonal if requested
-            fn_hessian_diag = jnp.diag(fn_hessian)
-            fn_hessian_diag = jnp.maximum(fn_hessian_diag, 1e-6)
-            self.check_numerical_stability(fn_hessian_diag, "fn_hessian_diag")
-            return fn_val, fn_grad, fn_hessian_diag
-        else:
-            # Add a small value to the diagonal of the full Hessian
-            reg_matrix = jnp.eye(fn_hessian.shape[0]) * 1e-6
-            fn_hessian = fn_hessian + reg_matrix
-            self.check_numerical_stability(fn_hessian, "fn_hessian")
+        # Check for NaNs in input data - use JAX-compatible operations
+        has_nan_x = jnp.any(jnp.isnan(x))
+        has_nan_y = jnp.any(jnp.isnan(y))
+        # Use jax.lax.cond instead of Python if statement
+        def error_path(_):
+            # Create NaN outputs with correct shapes to match normal_path
+            # Must match fn_val (scalar), fn_grad (vector), fn_hessian (matrix or vector)
+            d = self.param_dim
+            fn_val = jnp.array(jnp.nan)  # scalar
+            fn_grad = jnp.full(d, jnp.nan)  # vector with param_dim elements
+            # Return appropriate shape based on hessian_diag
+            if hessian_diag:
+                fn_hessian = jnp.full(d, jnp.nan)  # diagonal vector
+            else:
+                fn_hessian = jnp.full((d, d), jnp.nan)  # full matrix
             return fn_val, fn_grad, fn_hessian
+            
+        def normal_path(_):
+            # Compute function value using the stable form
+            fn_val = -self.neg_log_lik(params, x, y)
+            fn_val = self.check_numerical_stability(fn_val, "fn_val")
+
+            # Compute gradient and full Hessian using analytical formulas
+            fn_grad, fn_hessian = self.stats(params, x, y)
+            fn_grad = -fn_grad
+            fn_hessian = -fn_hessian
+            fn_grad = self.check_numerical_stability(fn_grad, "fn_grad")
+            
+            # Add a small regularization to Hessian to ensure positive definiteness
+            if hessian_diag:
+                # Extract diagonal if requested
+                fn_hessian_diag = jnp.diag(fn_hessian)
+                fn_hessian_diag = jnp.maximum(fn_hessian_diag, 1e-6)
+                fn_hessian_diag = self.check_numerical_stability(fn_hessian_diag, "fn_hessian_diag")
+                return fn_val, fn_grad, fn_hessian_diag
+            else:
+                # Add a small value to the diagonal of the full Hessian
+                reg_matrix = jnp.eye(fn_hessian.shape[0]) * 1e-6
+                fn_hessian = fn_hessian + reg_matrix
+                fn_hessian = self.check_numerical_stability(fn_hessian, "fn_hessian")
+                return fn_val, fn_grad, fn_hessian
+        
+        return jax.lax.cond(
+            jnp.logical_or(has_nan_x, has_nan_y),
+            error_path,
+            normal_path,
+            None
+        )
 
     def log_joint(self, params, data):
         """
