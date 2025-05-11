@@ -417,8 +417,15 @@ def run_blr_normal_wishart_example(dataset, run_dir, config, log_file):
         n_epochs=n_epochs,
         batch_size=batch_size,
         beta=beta,
-        verbose=True
+        verbose=True,
+        test_data=(x_test, y_test)  # Pass test data for accuracy reporting
     )
+    
+    # If we received both ELBO and test accuracies, unpack them
+    if isinstance(elbo_values, tuple) and len(elbo_values) == 2:
+        elbo_values, test_accuracies = elbo_values
+    else:
+        test_accuracies = None
     
     # End timing
     training_time = time.time() - start_time
@@ -450,6 +457,17 @@ def run_blr_normal_wishart_example(dataset, run_dir, config, log_file):
         "n_test_samples": x_test.shape[0]
     }
     
+    # Add test accuracies at reporting intervals if available
+    if test_accuracies is not None:
+        # Create a dictionary mapping epoch numbers to test accuracies
+        epochs = list(range(0, n_epochs, 10))
+        if (n_epochs - 1) % 10 != 0:
+            epochs.append(n_epochs - 1)
+        
+        test_acc_dict = {f"test_acc_epoch_{epoch}": float(acc) 
+                          for epoch, acc in zip(epochs, test_accuracies)}
+        metrics.update(test_acc_dict)
+    
     # Save metrics to file
     metrics_path = os.path.join(run_dir, "metrics.json")
     with open(metrics_path, "w") as f:
@@ -469,6 +487,20 @@ def run_blr_normal_wishart_example(dataset, run_dir, config, log_file):
     plt.grid(True, alpha=0.3)
     plt.savefig(os.path.join(plots_dir, f"elbo_curve_{dataset_name}.png"))
     plt.close()
+    
+    # Plot test accuracy curve if available
+    if test_accuracies is not None:
+        plt.figure(figsize=(10, 6))
+        plt.plot(elbo_epochs, test_accuracies)
+        plt.xlabel('Epoch')
+        plt.ylabel('Test Accuracy')
+        plt.title('Test Accuracy during training')
+        plt.grid(True, alpha=0.3)
+        # Add a horizontal line at 0.5 for reference (random guessing)
+        plt.axhline(y=0.5, color='r', linestyle='--', alpha=0.5, label='Random')
+        plt.legend()
+        plt.savefig(os.path.join(plots_dir, f"test_accuracy_{dataset_name}.png"))
+        plt.close()
     
     # Plot data and decision boundary (for 2D data)
     if n_features == 2:

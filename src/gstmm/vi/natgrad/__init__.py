@@ -150,7 +150,7 @@ class NaturalGradientVI(VariationalInference):
         
         return updated_params
     
-    def fit(self, data, n_epochs=500, batch_size=32, beta=0.01, verbose=True):
+    def fit(self, data, n_epochs=500, batch_size=32, beta=0.01, verbose=True, test_data=None):
         """
         Fit the model using natural gradient variational inference.
         
@@ -160,6 +160,7 @@ class NaturalGradientVI(VariationalInference):
             batch_size: Batch size
             beta: Step size
             verbose: Whether to print progress
+            test_data: Optional tuple of (x_test, y_test) for reporting test accuracy
             
         Returns:
             List of ELBO values during training
@@ -168,8 +169,9 @@ class NaturalGradientVI(VariationalInference):
         n_samples = x.shape[0]
         n_batches = n_samples // batch_size
         
-        # Initialize ELBO values list
+        # Initialize ELBO values list and test accuracy list
         elbo_values = []
+        test_accuracies = []
         
         # Handle numerical stability failures by auto-reducing learning rate
         original_beta = beta
@@ -202,14 +204,27 @@ class NaturalGradientVI(VariationalInference):
                     )
                     self.variational_dist.set_params(updated_params)
                 
-                # Compute ELBO
+                # Compute ELBO and test accuracy at log intervals
                 if epoch % 10 == 0 or epoch == n_epochs - 1:
                     key, subkey = jr.split(key)
                     elbo, log_joint_mean, log_var_mean = self.compute_elbo((x, y), n_samples=self.n_elbo_samples, key=subkey)
                     elbo_values.append(elbo)
                     
+                    # Compute test accuracy if test data is provided
+                    test_acc = None
+                    if test_data is not None:
+                        x_test, y_test = test_data
+                        key, subkey = jr.split(key)
+                        y_pred_mean, _ = self.predict(x_test, n_samples=100, key=subkey)
+                        y_pred_class = (y_pred_mean > 0.5).astype(int)
+                        test_acc = float(jnp.mean(y_pred_class == y_test))
+                        test_accuracies.append(test_acc)
+                    
                     if verbose:
-                        print(f"Epoch {epoch}: ELBO = {elbo:.2f}, E[log p] = {log_joint_mean:.2f}, KL = {log_var_mean:.2f}")
+                        if test_acc is not None:
+                            print(f"Epoch {epoch}: ELBO = {elbo:.2f}, E[log p] = {log_joint_mean:.2f}, KL = {log_var_mean:.2f}, Test Acc = {test_acc:.4f}")
+                        else:
+                            print(f"Epoch {epoch}: ELBO = {elbo:.2f}, E[log p] = {log_joint_mean:.2f}, KL = {log_var_mean:.2f}")
             
             except ValueError as e:
                 if "NaN" in str(e) and nan_count < max_nan_retries:
@@ -229,7 +244,11 @@ class NaturalGradientVI(VariationalInference):
                     # If too many NaN errors or other error, re-raise
                     raise
         
-        return elbo_values
+        # Return both ELBO and test accuracies if available
+        if test_data is not None:
+            return elbo_values, test_accuracies
+        else:
+            return elbo_values
     
     def predict(self, x, n_samples=100, key=None):
         """
