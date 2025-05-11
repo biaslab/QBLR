@@ -4,11 +4,21 @@
 uv sync
 ```
 
-Test the installation:
+Test the installation with pytest:
 
 ```bash
 make test
 ```
+
+# How to run the code 
+
+```bash
+python bayesian_logistic_nw.py \              
+       --dataset synthetic --epochs 100 --batch_size 10 --beta 5e-5
+```
+
+This will run the Normal-Wishart implementation with the synthetic dataset. Synthetic data has a perfect linear boundary, so it's a good dataset to test be a sanity check, you should get near perfect performance.
+
 
 # Bayesian Logistic Regression with Student's t Approximation
 

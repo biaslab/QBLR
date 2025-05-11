@@ -119,7 +119,7 @@ class BayesianLogisticRegression(BayesianModel):
         x, y = data
         
         # Use negative of the stable negative log likelihood
-        return -self.neg_log_lik(params, x, y)
+        return self.neg_log_lik(params, x, y)
     
     def log_prior(self, params):
         """
@@ -144,7 +144,7 @@ class BayesianLogisticRegression(BayesianModel):
         x, y = data
         
         # Use the stable negative log likelihood
-        return self.neg_log_lik(params, x, y)
+        return -self.neg_log_lik(params, x, y)
     
     def stats(self, params, x, y):
         """
@@ -268,11 +268,13 @@ class BayesianLogisticRegression(BayesianModel):
             print("Warning: Very large values detected in input data. Consider normalizing.")
         
         # Compute function value using the stable form
-        fn_val = self.neg_log_lik(params, x, y)
+        fn_val = -self.neg_log_lik(params, x, y)
         self.check_numerical_stability(fn_val, "fn_val")
         
         # Compute gradient and full Hessian using analytical formulas
         fn_grad, fn_hessian = self.stats(params, x, y)
+        fn_grad = -fn_grad
+        fn_hessian = -fn_hessian
         self.check_numerical_stability(fn_grad, "fn_grad")
         
         # Add a small regularization to Hessian to ensure positive definiteness
