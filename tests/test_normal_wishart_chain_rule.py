@@ -162,7 +162,7 @@ def test_mc_estimators():
 
     # Set up test parameters
     dim = 2
-    n_samples = 10000
+    n_samples = 10_000
     N = 100  # dataset size
     scale = N / n_samples  # 0.1
 
@@ -180,16 +180,21 @@ def test_mc_estimators():
     def f_grad_fn(z):
         return 2 * A @ z + b
 
-    def f_hess_fn(z):
-        return 2 * A  # Constant Hessian
+    z_batch, Λ_batch = dist.sample(n_samples)          # (S,d), (S,d,d)
+
+    #     f(z) ,  ∇f(z) ,  Hf(z)
+    f_vals   = jax.vmap(f_fn)(z_batch)          # (S,)
+    grad_f   = jax.vmap(f_grad_fn)(z_batch)                  # (S,d)
+    hess_f   = jnp.broadcast_to(2 * A , (n_samples, dim, dim)) 
 
     # Get MC estimates (likelihood-only)
     targets = dist.compute_update_targets(
-        f_fn=f_fn,
-        f_grad_fn=f_grad_fn,
-        f_hess_fn=f_hess_fn,
+        f_vals,
+        grad_f,
+        hess_f,
         N=N,
-        n_samples=n_samples,
+        z_batch=z_batch,
+        Lambda_batch=Λ_batch,
         add_prior=False,  # Get likelihood-only gradients
     )
 

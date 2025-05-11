@@ -193,28 +193,30 @@ class NormalWishartDistribution(VariationalDistribution):
     # ------------------------------------------------------------------
     def compute_update_targets(
         self,
-        f_fn,
-        f_grad_fn,
-        f_hess_fn,
+        f_vals,
+        grad_f,
+        hess_f,
         N,
-        n_samples=1,
-        key=None,
+        z_batch,
+        Lambda_batch,
         add_prior=True,
     ):
         """Compute target parameter values for natural gradient update.
 
         Parameters
         ----------
-        f_fn : callable
-            Function to evaluate at samples. Input: array of shape (dim,), Output: scalar
-        f_grad_fn : callable
-            Function to compute gradient at samples. Input: array of shape (dim,), Output: array of shape (dim,)
-        f_hess_fn : callable
-            Function to compute Hessian at samples. Input: array of shape (dim,), Output: array of shape (dim, dim)
+        f_vals : array of shape (n_samples,)
+            Function values at samples
+        grad_f : array of shape (n_samples, dim)
+            Gradients of function at samples
+        hess_f : array of shape (n_samples, dim, dim)
+            Hessians of function at samples
         N : int
             Total dataset size (for minibatch scaling)
-        n_samples : int, optional
-            Number of samples to use for MC estimate, by default 1
+        z_batch : array of shape (n_samples, dim)
+            Batch of samples
+        Lambda_batch : array of shape (n_samples, dim, dim)
+            Batch of Lambda matrices
         key : PRNGKey, optional
             Random key for sampling. If None, uses self.prng
         add_prior : bool, optional
@@ -229,78 +231,55 @@ class NormalWishartDistribution(VariationalDistribution):
                 target_theta3: scalar
                 target_theta4: scalar
         """
-        if key is None:
-            key = self.prng
-            self.prng, key = random.split(self.prng)
-
-        # Generate samples
-        batch_z, batch_Lambda = self.sample(n_samples=n_samples, key=key)
-
-        S = batch_z.shape[0]  # minibatch size
+        S = z_batch.shape[0]
         d = self.dim
         scale = N / S
 
-        # ------------------------------------------------------------------
-        # 1. evaluate model pieces
-        f_vals = jax.vmap(f_fn)(batch_z)  # (S,)
-        grad_f = jax.vmap(f_grad_fn)(batch_z)  # (S,d)
-        hess_f = jax.vmap(f_hess_fn)(batch_z)  # (S,d,d)
+        # ---- 2. likelihood parts (vectorised, exactly like before) ----
+        g_mu_data   = scale * jnp.mean(grad_f, axis=0)
 
-        # ------------------------------------------------------------------
-        # 2. likelihood gradients (vectorised MC)
-        g_mu_data = scale * jnp.mean(grad_f, axis=0)
-        S_mats = jax.vmap(jnp.linalg.inv)(batch_Lambda)
-        trSH = jnp.einsum("sij,sji->s", S_mats, hess_f)
+        S_mats      = jax.vmap(jnp.linalg.inv)(Lambda_batch)
+        trSH        = jnp.einsum('sij,sji->s', S_mats, hess_f)
         g_kappa_data = scale * (-0.5 / self.kappa**2) * jnp.mean(trSH)
-        Psi_inv = jnp.linalg.inv(self.Psi)
-        score_Psi = (
-            0.5 * jnp.einsum("ij,sjk,kl->sil", Psi_inv, batch_Lambda, Psi_inv)
+
+        Psi_inv     = jnp.linalg.inv(self.Psi)
+        score_Psi   = (
+            0.5 * jnp.einsum('ij,sjk,kl->sil', Psi_inv, Lambda_batch, Psi_inv)
             - 0.5 * self.nu * Psi_inv
         )
-        g_Psi_data = scale * jnp.mean(f_vals[:, None, None] * score_Psi, axis=0)
-        g_Psi_data = 0.5 * (g_Psi_data + g_Psi_data.T)
-        logdet_L = jnp.linalg.slogdet(batch_Lambda)[1]
-        digamma_sum = jnp.sum(self._digamma_cache)  # Use cached value
-        score_nu = 0.5 * (
-            logdet_L - d * jnp.log(2.0) - jnp.linalg.slogdet(self.Psi)[1] - digamma_sum
-        )
-        g_nu_data = scale * jnp.mean(f_vals * score_nu)
+        g_Psi_data  = scale * jnp.mean(f_vals[:, None, None] * score_Psi, axis=0)
+        g_Psi_data  = 0.5 * (g_Psi_data + g_Psi_data.T)
 
-        # ------------------------------------------------------------------
-        # 3. add **prior** terms (Eqs. 29a–29d) if requested
+        logdet_L    = jnp.linalg.slogdet(Lambda_batch)[1]
+        digamma_sum = jnp.sum(self._digamma_cache)
+        score_nu    = 0.5 * (
+            logdet_L - d * jnp.log(2.) - jnp.linalg.slogdet(self.Psi)[1] - digamma_sum
+        )
+        g_nu_data   = scale * jnp.mean(f_vals * score_nu)
+
+        # ---- 3. prior terms ------------------------------------------------
         if add_prior:
-            g_mu = g_mu_data - self.nu * self.Psi @ self.mu
-            g_kappa = g_kappa_data - 0.5 * d * (self.kappa - 1.0) / self.kappa
+            g_mu  = g_mu_data  - self.nu * self.Psi @ self.mu
+            g_kappa = g_kappa_data - 0.5 * d * (self.kappa - 1.) / self.kappa
             g_Psi = g_Psi_data + 0.5 * self.nu * (
                 jnp.linalg.inv(self.Psi) - jnp.outer(self.mu, self.mu)
             )
-            trigamma_d = mvtrigamma(self.nu / 2.0, d)
+            trigamma_d = mvtrigamma(self.nu / 2., d)
             g_nu = (
-                g_nu_data
-                + 0.5 * d
+                g_nu_data + 0.5 * d
                 - 0.5 * self.mu @ (self.Psi @ self.mu)
-                - 0.25 * (self.nu - d - 1.0) * trigamma_d
+                - 0.25 * (self.nu - d - 1.) * trigamma_d
             )
         else:
-            g_mu = g_mu_data
-            g_kappa = g_kappa_data
-            g_Psi = g_Psi_data
-            g_nu = g_nu_data
+            g_mu, g_kappa, g_Psi, g_nu = g_mu_data, g_kappa_data, g_Psi_data, g_nu_data
 
-        # ------------------------------------------------------------------
-        # 4. θ‑space, horizontal projection
+        # ---- 4. chain‑rule + horizontal projection ------------------------
         gθ1, gθ2, gθ3, gθ4 = self.chain_rule_standard_to_expectation_parameters(
-            g_mu,
-            g_kappa,
-            g_Psi,
-            g_nu,
+            g_mu, g_kappa, g_Psi, g_nu
         )
-        gθ1, gθ2, gθ3, gθ4 = self.projection_on_horizontal_space(gθ1, gθ2, gθ3, gθ4)
-
-        # Sanity check that all target values are finite
-        for name, g in zip(("θ1", "θ2", "θ3", "θ4"), (gθ1, gθ2, gθ3, gθ4)):
-            assert jnp.isfinite(g).all(), f"non-finite gradient in {name}"
-
+        gθ1, gθ2, gθ3, gθ4 = self.projection_on_horizontal_space(
+            gθ1, gθ2, gθ3, gθ4
+        )
         return dict(
             target_theta1=gθ1,
             target_theta2=gθ2,
