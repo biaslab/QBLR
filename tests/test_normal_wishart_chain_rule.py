@@ -227,8 +227,8 @@ def test_mc_estimators():
 
     # Compare MC estimates with expected values
     # Use relatively large tolerance due to MC variance
-    rtol = 0.1
-    atol = 0.1
+    rtol = 0.06
+    atol = 0.06
 
     # Get gradients from targets (already in theta space)
     g_theta1 = targets["target_theta1"]
