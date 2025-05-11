@@ -1,15 +1,15 @@
 import autograd.numpy as np
-from autograd.scipy.special import logsumexp
-from scipy.stats import multivariate_normal
 import matplotlib.pyplot as plt
 
 # Setup optimization
 import pymanopt
+from autograd.scipy.special import logsumexp
+from gstmm import LineSearchMoG
 from pymanopt import Problem
 from pymanopt.manifolds import Euclidean, Product, SymmetricPositiveDefinite
 from pymanopt.optimizers import SteepestDescent
+from scipy.stats import multivariate_normal
 
-from gstmm import LineSearchMoG
 
 def generate_blobs(N, D, K, pi, mu, Sigma):
     components = np.random.choice(K, size=N, p=pi)
@@ -42,6 +42,7 @@ samples, components = generate_blobs(N, D, K, pi, mu, Sigma)
 
 manifold = Product([SymmetricPositiveDefinite(D + 1, k=K), Euclidean(K - 1)])
 
+
 @pymanopt.function.autograd(manifold)
 def cost(S, v):
     nu = np.append(v, 0)
@@ -55,6 +56,7 @@ def cost(S, v):
     loglikvec = logsumexp(np.log(alpha) + log_q, axis=0)
     print(sum(loglikvec))
     return -np.sum(loglikvec)
+
 
 # Optimize
 problem = Problem(manifold, cost)
@@ -78,8 +80,13 @@ plt.figure(figsize=(10, 8))
 colors = ["r", "g", "b"]
 for k in range(K):
     indices = k == components
-    plt.scatter(samples[indices, 0], samples[indices, 1], 
-               alpha=0.4, color=colors[k], label=f'Cluster {k+1}')
+    plt.scatter(
+        samples[indices, 0],
+        samples[indices, 1],
+        alpha=0.4,
+        color=colors[k],
+        label=f"Cluster {k+1}",
+    )
 
 # Create grid for contours
 x_grid = np.linspace(min(samples[:, 0]) - 1, max(samples[:, 0]) + 1, 100)
@@ -89,19 +96,22 @@ grid_points = np.column_stack((X.ravel(), Y.ravel()))
 
 # Calculate mixture density
 Z = np.zeros((len(grid_points),))
-for k, (mu, Sigma, pi_k) in enumerate([(mu1hat, Sigma1hat, pihat[0]), 
-                                      (mu2hat, Sigma2hat, pihat[1]), 
-                                      (mu3hat, Sigma3hat, pihat[2])]):
+for k, (mu, Sigma, pi_k) in enumerate(
+    [
+        (mu1hat, Sigma1hat, pihat[0]),
+        (mu2hat, Sigma2hat, pihat[1]),
+        (mu3hat, Sigma3hat, pihat[2]),
+    ],
+):
     mvn = multivariate_normal(mean=mu.flatten(), cov=Sigma)
     Z += pi_k * mvn.pdf(grid_points)
 
 # Plot contours
 Z = Z.reshape(X.shape)
-plt.contour(X, Y, Z, levels=10, alpha=0.7, cmap='viridis')
+plt.contour(X, Y, Z, levels=10, alpha=0.7, cmap="viridis")
 
-plt.title('Gaussian Mixture Model: Data Points and Inferred Distributions')
+plt.title("Gaussian Mixture Model: Data Points and Inferred Distributions")
 plt.legend()
-plt.axis('equal')
+plt.axis("equal")
 plt.grid(True, alpha=0.3)
 plt.show()
-

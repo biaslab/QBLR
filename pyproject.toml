@@ -24,3 +24,107 @@ dependencies = [
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 packages = ["src/gstmm"]
+
+# TODO: add preview option
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+indent-width = 4
+exclude = [
+    ".dvc",
+    ".github",
+    ".git",
+    "tests",  # TODO: remove in later iterations
+    "scripts",  # TODO: remove in later iterations
+]
+
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = [
+  "ANN101",  # missing type annotation for `self` in method
+  "ANN002",  # missing type annotation for `*args`
+  "ANN003",  # missing type annotation for `**kwargs`
+  "ANN204",  # missing return type annotation for special method
+  "D105",    # missing docstring in magic method
+  "PLR0913", # too many arguments in function definition ({c_args} > {max_args})
+  "D401",
+  "D406",
+  "D407",
+  "D413",
+  "UP006",
+  "UP007",
+  "UP008",
+  "UP015",
+  "UP024",
+  "UP028",
+  "UP030",
+  "UP031",
+  "UP032",
+  "UP034",
+  "UP035",
+  "ERA",
+  "RET",
+  "PERF",
+  "TCH",
+  "RUF",
+  "ARG",
+  "FLY002",
+  "A001",
+  "A002",
+  "S101",
+  "S108",
+  "S113",
+  "S311",
+  "S701",
+  "DTZ",
+  "PTH",
+  "PGH004",
+  "PLR1714",
+  "PLR2004",
+  "PLR5501",
+  "PLR0912",
+  "PLW2901",
+  "FBT001",
+  "FBT002",
+  "FBT003",
+  "TD002",
+  "TD003",
+  "TD004",
+  "TRY003",
+  "TRY201",
+  "TRY300",
+  "TRY301",
+  "TRY400",
+  "G004",
+  "T201",
+  "SIM102",
+  "SIM115",
+  "SIM210",
+  "EM101",
+  "EM102",
+  "E501",
+  "PYI024",
+  "PYI036",
+  "INP001",
+  "B025",
+  "B904",
+  "B905",
+  "N818",
+  "PIE808",
+  "ISC001",
+  "BLE001",
+  "FIX002",
+  "SLF001"
+]
+fixable = [
+    "I",      # isort
+    "COM812", # trailing comma missing
+]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+skip-magic-trailing-comma = false
+line-ending = "auto"
+docstring-code-format = true
+docstring-code-line-length = "dynamic"

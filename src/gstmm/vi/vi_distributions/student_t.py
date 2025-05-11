@@ -1,17 +1,19 @@
 import jax
 import jax.numpy as jnp
+
 from gstmm.vi.base import VariationalDistribution
+
 
 class StudentTDistribution(VariationalDistribution):
     """
     Student's t variational distribution implemented as scale-mixture of Gaussians
     with specific natural gradient update as per Lin et al.
     """
-    
+
     def __init__(self, dim, prior_a0=3.0, seed=0):
         """
         Initialize Student's t variational distribution
-        
+
         Args:
             dim: Dimension of the parameter space
             prior_a0: Shape parameter for the Student's t prior
@@ -20,121 +22,139 @@ class StudentTDistribution(VariationalDistribution):
         self.dim = dim
         self.prior_a0 = prior_a0
         self.rng = jax.random.PRNGKey(seed)
-        
+
         # Initialize variational parameters
         self._initialize_params()
-        
+
         # Initialize Vadam parameters
         self.m = None  # First moment estimate
         self.v = None  # Second moment estimate
-        self.t = 0     # Time step
+        self.t = 0  # Time step
         self.gamma1 = 0.9  # Momentum decay rate
         self.gamma2 = 0.999  # Learning rate decay rate
         self.epsilon = 1e-8  # Numerical stability constant
-    
+
     def _initialize_params(self):
         """Initialize the variational parameters"""
         # Mean vector - use smaller initialization scale
         self.rng, mu_key = jax.random.split(self.rng)
         self.mu = jax.random.normal(mu_key, (self.dim,)) * 0.01
-        
+
         # Diagonal covariance matrix (stored as std deviations for numerical stability)
         # Start with a more conservative initial variance
         self.sigma = jnp.ones((self.dim,)) * 0.1
-        
+
         # Shape parameter (must be > 1 to ensure variance exists)
         # Start with a larger shape parameter for more stability
         self.a = 3.0
-    
+
     def _initialize_vadam(self):
         """Initialize Vadam parameters"""
         self.m = {
-            'mu': jnp.zeros_like(self.mu),
-            'sigma': jnp.zeros_like(self.sigma),
-            'a': 0.0
+            "mu": jnp.zeros_like(self.mu),
+            "sigma": jnp.zeros_like(self.sigma),
+            "a": 0.0,
         }
         self.v = {
-            'mu': jnp.zeros_like(self.mu),
-            'sigma': jnp.zeros_like(self.sigma),
-            'a': 0.0
+            "mu": jnp.zeros_like(self.mu),
+            "sigma": jnp.zeros_like(self.sigma),
+            "a": 0.0,
         }
         self.t = 0
-    
+
     def get_params(self):
-        """Get the current variational parameters"""
-        return {
-            'mu': self.mu,
-            'sigma': self.sigma,
-            'a': self.a
-        }
-    
-    def set_params(self, params):
-        """Set new variational parameters"""
-        self.mu = params['mu']
-        self.sigma = params['sigma']
-        self.a = params['a']
-    
-    def sample(self, n_samples=1, key=None):
+        """Get the current variational parameters.
+
+        Returns:
+            Dictionary of current parameters
         """
-        Sample from the Student's t variational distribution
-        
+        return {"mu": self.mu, "sigma": self.sigma, "a": self.a}
+
+    def set_params(self, params):
+        """Set new variational parameters.
+
+        Args:
+            params: Dictionary of new parameters
+        """
+        self.mu = params["mu"]
+        self.sigma = params["sigma"]
+        self.a = params["a"]
+
+    def sample(self, n_samples=1, key=None):
+        """Sample from the Student's t variational distribution.
+
         Returns:
             (z, w): Parameter samples and mixing weights
         """
         if key is None:
             self.rng, key = jax.random.split(self.rng)
-        
+
         key_w, key_z = jax.random.split(key)
-        
+
         # Sample w from inverse gamma IG(a,a)
         # We sample from gamma and take reciprocal
         w_samples = jax.random.gamma(key_w, self.a, (n_samples,)) / self.a
         w_samples = 1.0 / w_samples
-        
+
         # Sample z from N(μ, w*Σ)
         def sample_one(w_i, key_i):
             noise = jax.random.normal(key_i, (self.dim,))
             return self.mu + jnp.sqrt(w_i) * self.sigma * noise
-        
+
         if n_samples == 1:
             z_samples = sample_one(w_samples[0], key_z)
             w_samples = w_samples[0]
         else:
             keys_z = jax.random.split(key_z, n_samples)
             z_samples = jax.vmap(sample_one)(w_samples, keys_z)
-        
+
         return z_samples, w_samples
-    
+
     def log_prob(self, samples):
-        """
-        Compute log probability of samples under the variational distribution
-        
+        """Compute log probability of samples under the variational distribution.
+
         Args:
             samples: Tuple of (z, w) samples
-            
+
         Returns:
             Log probability: log q(z,w) = log q(z|w) + log q(w)
         """
         z, w = samples
-        
+
         # Log q(z|w) - Gaussian with scaled covariance
         if z.ndim > 1:  # Multiple samples
             # Handle batch of samples with vmap
-            log_q_z_given_w = jax.vmap(lambda z_i, w_i: jnp.sum(
-                jax.scipy.stats.norm.logpdf(z_i, self.mu, jnp.sqrt(w_i) * self.sigma)
-            ))(z, w)
+            log_q_z_given_w = jax.vmap(
+                lambda z_i, w_i: jnp.sum(
+                    jax.scipy.stats.norm.logpdf(
+                        z_i,
+                        self.mu,
+                        jnp.sqrt(w_i) * self.sigma,
+                    ),
+                ),
+            )(z, w)
         else:  # Single sample
             log_q_z_given_w = jnp.sum(
-                jax.scipy.stats.norm.logpdf(z, self.mu, jnp.sqrt(w) * self.sigma)
+                jax.scipy.stats.norm.logpdf(z, self.mu, jnp.sqrt(w) * self.sigma),
             )
-        
+
         # Log q(w) - inverse gamma distribution
-        log_q_w = jax.scipy.stats.gamma.logpdf(1.0/w, self.a, scale=1.0/self.a)
-        
+        log_q_w = jax.scipy.stats.gamma.logpdf(1.0 / w, self.a, scale=1.0 / self.a)
+
         # Total log probability
         return log_q_z_given_w + log_q_w
-    
-    def compute_update_targets(self, fn_val, fn_grad, fn_hessian, N, z, w, stability_eps=1e-6, gradient_clip=100.0):
+
+    def compute_update_targets(
+        self,
+        fn_val,
+        fn_grad,
+        fn_hessian,
+        N: int,
+        z: jnp.ndarray,
+        w: jnp.ndarray,
+        stability_eps: float = 1e-6,
+        gradient_clip: float = 100.0,
+    ):
         """
         Compute target parameter values for a single sample update (beta=1).
 
@@ -170,7 +190,7 @@ class StudentTDistribution(VariationalDistribution):
 
         # --- Compute Intermediate Terms (u, delta) ---
         safe_denom_u = jnp.maximum(a_old - 1 + self.dim / 2, stability_eps)
-        u_numerator = a_old + 0.5 * jnp.sum((z - mu_old)**2 * inv_sigma_sq_old)
+        u_numerator = a_old + 0.5 * jnp.sum((z - mu_old) ** 2 * inv_sigma_sq_old)
         u = (1.0 / safe_denom_u) * u_numerator
         u = jnp.clip(u, stability_eps, 1.0 / stability_eps)
 
@@ -190,21 +210,24 @@ class StudentTDistribution(VariationalDistribution):
 
         # Calculate what mu would be if beta=1, for averaging purposes
         target_mu = mu_old - (sigma_old**2 * update_mu_direction)
-        target_mu = jnp.clip(target_mu, mu_old - gradient_clip, mu_old + gradient_clip) # Clip target relative to old
+        target_mu = jnp.clip(
+            target_mu,
+            mu_old - gradient_clip,
+            mu_old + gradient_clip,
+        )  # Clip target relative to old
 
         # Clip targets for safety
         target_inv_sigma_sq = jnp.maximum(target_inv_sigma_sq, stability_eps)
         target_a = jnp.maximum(target_a, 1.01)
 
         return {
-            'target_mu': target_mu,
-            'target_inv_sigma_sq': target_inv_sigma_sq,
-            'target_a': target_a
+            "target_mu": target_mu,
+            "target_inv_sigma_sq": target_inv_sigma_sq,
+            "target_a": target_a,
         }
 
-    def natural_gradient_update(self, avg_targets, beta, stability_eps=1e-6):
-        """
-        Update parameters using averaged targets and step size beta.
+    def natural_gradient_update(self, avg_targets, beta: float, stability_eps: float = 1e-6):
+        """Update parameters using averaged targets and step size beta.
 
         Args:
             avg_targets: Dictionary of averaged target values from compute_update_targets
@@ -222,19 +245,21 @@ class StudentTDistribution(VariationalDistribution):
 
         # Update mu: target_mu already incorporates the gradient step direction
         # We interpolate between old mu and the average target mu
-        mu_new = (1 - beta) * mu_old + beta * avg_targets['target_mu']
+        mu_new = (1 - beta) * mu_old + beta * avg_targets["target_mu"]
 
-        inv_sigma_sq_new = (1 - beta) * inv_sigma_sq_old + beta * avg_targets['target_inv_sigma_sq']
+        inv_sigma_sq_new = (1 - beta) * inv_sigma_sq_old + beta * avg_targets["target_inv_sigma_sq"]
         # inv_sigma_sq_new = jnp.maximum(inv_sigma_sq_new, stability_eps) # Already handled in set_params
 
-        a_new = (1 - beta) * a_old + beta * avg_targets['target_a']
+        a_new = (1 - beta) * a_old + beta * avg_targets["target_a"]
         # a_new = jnp.maximum(a_new, 1.01) # Already handled in set_params
 
         # Set updated parameters (set_params handles final clipping/validation)
         new_params = {
-            'mu': mu_new,
-            'sigma': jnp.sqrt(1.0 / jnp.maximum(inv_sigma_sq_new, stability_eps)), # Add max here before sqrt
-            'a': a_new
+            "mu": mu_new,
+            "sigma": jnp.sqrt(
+                1.0 / jnp.maximum(inv_sigma_sq_new, stability_eps),
+            ),  # Add max here before sqrt
+            "a": a_new,
         }
         self.set_params(new_params)
 

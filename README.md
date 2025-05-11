@@ -10,10 +10,10 @@ Test the installation with pytest:
 make test
 ```
 
-# How to run the code 
+# How to run the code
 
 ```bash
-python bayesian_logistic_nw.py \              
+python bayesian_logistic_nw.py \
        --dataset synthetic --epochs 100 --batch_size 10 --beta 5e-5
 ```
 
@@ -58,7 +58,7 @@ python bayesian_logistic.py --dataset breast_cancer --epochs 500 --batch_size 64
 python bayesian_logistic.py --dataset breast_cancer --config path/to/config.json
 ```
 
-### Normal-Wishart Implementation 
+### Normal-Wishart Implementation
 
 We also provide an implementation using Normal-Wishart approximation:
 
@@ -89,7 +89,7 @@ python bayesian_logistic_nw.py --dataset sonar --epochs 500 --batch_size 20 --be
 
 For the Normal-Wishart implementation, additional parameters include:
 - `--kappa0`: Initial kappa value for the Normal-Wishart distribution
-- `--nu0`: Initial nu value for the Normal-Wishart distribution 
+- `--nu0`: Initial nu value for the Normal-Wishart distribution
 
 ### Default Configurations
 

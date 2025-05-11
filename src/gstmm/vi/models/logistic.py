@@ -1,126 +1,136 @@
 import jax
 import jax.numpy as jnp
+
 from gstmm.vi.base import BayesianModel
+
 
 class BayesianLogisticRegression(BayesianModel):
     """
     Bayesian logistic regression model with Normal-Wishart prior.
-    
+
     The model is defined as:
     p(D, z) = ∏N_{n=1} p(Dn|z)N(z|0,I)
     """
-    
+
     def __init__(self, input_dim):
         """
         Initialize the Bayesian logistic regression model.
-        
+
         Args:
             input_dim: Dimension of the input features
         """
         super().__init__()
         self.input_dim = input_dim
         self.param_dim = input_dim + 1  # weights + bias
-    
+
     def _split(self, params):
         """
         Split parameters into weights and bias.
-        
+
         Args:
             params: Model parameters
-            
+
         Returns:
             Tuple of (weights, bias)
         """
         return params[:-1], params[-1]
-    
+
     def sigmoid(self, x):
         """
         Sigmoid activation function.
-        
+
         Args:
             x: Input values
-            
+
         Returns:
             Sigmoid of input values
         """
         return jax.nn.sigmoid(x)
-    
+
     def predict_proba(self, params, x):
         """
         Predict class probabilities.
-        
+
         Args:
             params: Model parameters
             x: Input features
-            
+
         Returns:
             Class probabilities
         """
         # Ensure params is a 1D array
         params = jnp.atleast_1d(params)
-        
+
         # Extract weights and bias
         weights, bias = self._split(params)
-        
+
         # Compute logits
         logits = jnp.dot(x, weights) + bias
-        
+
         # Apply sigmoid
         probs = self.sigmoid(logits)
-        
+
         return probs
-    
+
     def neg_log_lik(self, params, x, y):
         """
         Compute stable negative log likelihood: -log p(y|x,θ) summed over a minibatch.
-        
+
         Args:
             params: Model parameters
             x: Input features
             y: Target values
-            
+
         Returns:
             Negative log likelihood value
         """
         # Ensure params is a 1D array
         params = jnp.atleast_1d(params)
-        
+
         # Extract weights and bias
         weights, bias = self._split(params)
-        
+
         # Compute logits
         logits = jnp.dot(x, weights) + bias
-        
+
         # Clip logits for numerical stability
         logits = jnp.clip(logits, -15.0, 15.0)
-        
+
         # Use stable form: -y*η + softplus(η)
         # Add a small epsilon to prevent log(0)
         softplus_term = jax.nn.softplus(logits)
         neg_log_lik = jnp.sum(softplus_term - y * logits)
-        
+
         # Apply a sanity check that the values are reasonable
-        neg_log_lik = jnp.where(jnp.isnan(neg_log_lik), 1e6, neg_log_lik)  # Replace NaN with large value
-        neg_log_lik = jnp.where(jnp.isinf(neg_log_lik), 1e6, neg_log_lik)  # Replace Inf with large value
-        
+        neg_log_lik = jnp.where(
+            jnp.isnan(neg_log_lik),
+            1e6,
+            neg_log_lik,
+        )  # Replace NaN with large value
+        neg_log_lik = jnp.where(
+            jnp.isinf(neg_log_lik),
+            1e6,
+            neg_log_lik,
+        )  # Replace Inf with large value
+
         return neg_log_lik
-    
+
     def log_likelihood(self, params, data):
         """
         Compute log likelihood: log p(data | params)
-        
+
         Args:
             params: Model parameters
             data: Tuple of (x, y)
-            
+
         Returns:
             Log likelihood value
         """
         x, y = data
-        
+
         # Use negative of the stable negative log likelihood
         return self.neg_log_lik(params, x, y)
-    
+
     def log_prior(self, params):
         """
         Compute log prior: log p(params)
@@ -129,32 +139,32 @@ class BayesianLogisticRegression(BayesianModel):
         # Log prior is constant for Normal-Wishart
         # The prior is handled by the variational distribution
         return 0.0
-    
+
     def compute_fn(self, params, data):
         """
         Compute the negative log likelihood function fn(z) = -log p(Dn|z)
-        
+
         Args:
             params: Model parameters
             data: Tuple of (x, y)
-            
+
         Returns:
             Negative log likelihood value
         """
         x, y = data
-        
+
         # Use the stable negative log likelihood
         return -self.neg_log_lik(params, x, y)
-    
+
     def stats(self, params, x, y):
         """
         Compute analytical statistics (gradient and Hessian) for logistic regression.
-        
+
         Args:
             params: Model parameters
             x: Input features
             y: Target values
-            
+
         Returns:
             Tuple of (gradient, Hessian or Hessian diagonal)
             - gradient: Vector of shape (param_dim,)
@@ -162,34 +172,34 @@ class BayesianLogisticRegression(BayesianModel):
         """
         # Extract weights and bias
         weights, bias = self._split(params)
-        
+
         # Compute logits and probabilities
         logits = jnp.dot(x, weights) + bias
-        
+
         # Clip logits for stability
         logits = jnp.clip(logits, -15.0, 15.0)
-        
+
         probs = jax.nn.sigmoid(logits)
-        
+
         # Compute gradient for weights
         # g = x.T @ (p - y)
         grad_weights = x.T @ (probs - y)
-        
+
         # Compute gradient for bias
         # g_b = sum(p - y)
         grad_bias = jnp.sum(probs - y)
-        
+
         # Combine gradients
         gradient = jnp.concatenate([grad_weights, jnp.array([grad_bias])])
-        
+
         # Compute the full Hessian matrix
         n_samples = x.shape[0]
         p_times_1mp = probs * (1 - probs)  # Shape (batch_size,)
-        
+
         # Create the full Hessian matrix
         n_params = self.param_dim
         hessian = jnp.zeros((n_params, n_params))
-        
+
         # First, fill Hessian block for weights x weights
         for i in range(n_samples):
             # Outer product of x_i with itself, scaled by p_i(1-p_i)
@@ -197,54 +207,60 @@ class BayesianLogisticRegression(BayesianModel):
             x_outer = jnp.outer(x_i, x_i) * p_times_1mp[i]
             # Add to weights block
             hessian = hessian.at[:-1, :-1].add(x_outer)
-        
+
         # Fill Hessian block for weights x bias
         x_weighted = x.T @ p_times_1mp  # Shape (n_features,)
         hessian = hessian.at[:-1, -1].set(x_weighted)
         hessian = hessian.at[-1, :-1].set(x_weighted)
-        
+
         # Fill Hessian block for bias x bias (scalar)
         hessian = hessian.at[-1, -1].set(jnp.sum(p_times_1mp))
-        
+
         # Ensure Hessian is symmetric (for numerical stability)
         hessian = 0.5 * (hessian + hessian.T)
-        
+
         return gradient, hessian
-    
+
     def check_numerical_stability(self, value, name):
         """
         Check a value for numerical stability issues.
-        
+
         Args:
             value: Value to check
             name: Name of the value for error messages
-            
+
         Returns:
             Checked value
-            
+
         Raises:
             ValueError: If NaN or Inf is detected
         """
         if jnp.any(jnp.isnan(value)):
-            raise ValueError(f"NaN detected in {name}. Try reducing learning rate or increasing regularization.")
+            raise ValueError(
+                f"NaN detected in {name}. Try reducing learning rate or increasing regularization.",
+            )
         if jnp.any(jnp.isinf(value)):
-            raise ValueError(f"Inf detected in {name}. Try reducing learning rate or clipping values.")
-        
+            raise ValueError(
+                f"Inf detected in {name}. Try reducing learning rate or clipping values.",
+            )
+
         # Check for extremely large values
         if jnp.any(jnp.abs(value) > 1e6):
-            print(f"Warning: Very large values detected in {name}. Potential numerical stability issues.")
-        
+            print(
+                f"Warning: Very large values detected in {name}. Potential numerical stability issues.",
+            )
+
         return value
-    
+
     def compute_fn_with_derivatives(self, params, data_batch, hessian_diag=False):
         """
         Compute fn(z) and its exact derivatives for natural gradient updates.
-        
+
         Args:
             params: Model parameters
             data_batch: Tuple of (x_batch, y_batch)
             hessian_diag: Whether to return diagonal of Hessian instead of full matrix
-            
+
         Returns:
             Tuple of (fn_val, fn_grad, fn_hessian)
             - fn_val: Scalar function value
@@ -254,29 +270,31 @@ class BayesianLogisticRegression(BayesianModel):
         """
         # Ensure params is a 1D array
         params = jnp.atleast_1d(params)
-        
+
         # We no longer clip parameters here since we clip logits in neg_log_lik and stats
-        
+
         x, y = data_batch
-        
+
         # Check for NaNs in input data
         if jnp.any(jnp.isnan(x)) or jnp.any(jnp.isnan(y)):
             raise ValueError("NaN detected in input data")
-            
+
         # Check for extreme values in input data
         if jnp.any(jnp.abs(x) > 1e6):
-            print("Warning: Very large values detected in input data. Consider normalizing.")
-        
+            print(
+                "Warning: Very large values detected in input data. Consider normalizing.",
+            )
+
         # Compute function value using the stable form
         fn_val = -self.neg_log_lik(params, x, y)
         self.check_numerical_stability(fn_val, "fn_val")
-        
+
         # Compute gradient and full Hessian using analytical formulas
         fn_grad, fn_hessian = self.stats(params, x, y)
         fn_grad = -fn_grad
         fn_hessian = -fn_hessian
         self.check_numerical_stability(fn_grad, "fn_grad")
-        
+
         # Add a small regularization to Hessian to ensure positive definiteness
         if hessian_diag:
             # Extract diagonal if requested
@@ -290,15 +308,15 @@ class BayesianLogisticRegression(BayesianModel):
             fn_hessian = fn_hessian + reg_matrix
             self.check_numerical_stability(fn_hessian, "fn_hessian")
             return fn_val, fn_grad, fn_hessian
-    
+
     def log_joint(self, params, data):
         """
         Compute log joint probability: log p(data, params)
-        
+
         Args:
             params: Model parameters
             data: Tuple of (x, y)
-            
+
         Returns:
             Log joint probability value
         """

@@ -61,14 +61,11 @@ class LineSearchMoG:
             and step_count <= self.max_iterations
             and not reset
         ):
-
             # Reduce the step size
             alpha = self.contraction_factor * alpha
 
             # and look closer down the line
-            newx, newf, reset = self._newxnewf(
-                x, alpha * d, objective, manifold
-            )
+            newx, newf, reset = self._newxnewf(x, alpha * d, objective, manifold)
 
             step_count = step_count + 1
 
@@ -90,10 +87,9 @@ class LineSearchMoG:
         except np.linalg.LinAlgError:
             replace = np.asarray(
                 [
-                    np.linalg.matrix_rank(newx[0][k, :, :])
-                    != newx[0][0, :, :].shape[0]
+                    np.linalg.matrix_rank(newx[0][k, :, :]) != newx[0][0, :, :].shape[0]
                     for k in range(newx[0].shape[0])
-                ]
+                ],
             )
             x[0][replace, :, :] = manifold.random_point()[0][replace, :, :]
             return x, objective(x), True

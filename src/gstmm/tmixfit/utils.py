@@ -1,6 +1,6 @@
 from collections import namedtuple
-import torch
 
+import torch
 
 Param = namedtuple("Param", "pi mus Sigmas")
 
@@ -25,21 +25,25 @@ def batch_mahalanobis(bL, bx):
     new_batch_dims = outer_batch_dims + 2 * bL_batch_dims
     # Reshape bx with the shape (..., 1, i, j, 1, n)
     bx_new_shape = bx.shape[:outer_batch_dims]
-    for (sL, sx) in zip(bL.shape[:-2], bx.shape[outer_batch_dims:-1]):
+    for sL, sx in zip(bL.shape[:-2], bx.shape[outer_batch_dims:-1]):
         bx_new_shape += (sx // sL, sL)
     bx_new_shape += (n,)
     bx = bx.reshape(bx_new_shape)
     # Permute bx to make it have shape (..., 1, j, i, 1, n)
-    permute_dims = (list(range(outer_batch_dims)) +
-                    list(range(outer_batch_dims, new_batch_dims, 2)) +
-                    list(range(outer_batch_dims + 1, new_batch_dims, 2)) +
-                    [new_batch_dims])
+    permute_dims = (
+        list(range(outer_batch_dims))
+        + list(range(outer_batch_dims, new_batch_dims, 2))
+        + list(range(outer_batch_dims + 1, new_batch_dims, 2))
+        + [new_batch_dims]
+    )
     bx = bx.permute(permute_dims)
 
     flat_L = bL.reshape(-1, n, n)  # shape = b x n x n
     flat_x = bx.reshape(-1, flat_L.size(0), n)  # shape = c x b x n
     flat_x_swap = flat_x.permute(1, 2, 0)  # shape = b x n x c
-    M_swap = torch.triangular_solve(flat_x_swap, flat_L, upper=False)[0].pow(2).sum(-2)  # shape = b x c
+    M_swap = (
+        torch.triangular_solve(flat_x_swap, flat_L, upper=False)[0].pow(2).sum(-2)
+    )  # shape = b x c
     M = M_swap.t()  # shape = c x b
 
     # Now we revert the above reshape and permute operators.

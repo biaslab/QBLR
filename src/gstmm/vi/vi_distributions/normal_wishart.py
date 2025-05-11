@@ -1,32 +1,33 @@
 import jax
 import jax.numpy as jnp
 from jax import random
+from jax.scipy.special import digamma  # trigamma via jax.scipy.special.polygamma(1, x)
+
 from gstmm.vi.base import VariationalDistribution
-from jax.scipy.special import gammaln, digamma  # trigamma via jax.scipy.special.polygamma(1, x)
 
 
 def mvdigamma(t, d):
     """
     Multivariate digamma function.
-    
+
     Computes the sum of digamma(t + (1-i)/2) for i in 1:d.
     """
-    return jnp.sum(digamma(t + (1 - jnp.arange(1, d+1))/2))
+    return jnp.sum(digamma(t + (1 - jnp.arange(1, d + 1)) / 2))
 
 
 def mvtrigamma(t, d):
     """
     Multivariate trigamma function.
-    
+
     Computes the sum of trigamma(t + (1-i)/2) for i in 1:d.
     """
-    return jnp.sum(jax.scipy.special.polygamma(1, t + (1 - jnp.arange(1, d+1))/2))
+    return jnp.sum(jax.scipy.special.polygamma(1, t + (1 - jnp.arange(1, d + 1)) / 2))
 
 
 class NormalWishartDistribution(VariationalDistribution):
     """
     Normal-Wishart variational distribution.
-    
+
     The distribution is defined as:
     q(μ,Λ) = N(μ|m,(κΛ)^(-1)) * W(Λ|ν,Ψ)
     """
@@ -34,7 +35,7 @@ class NormalWishartDistribution(VariationalDistribution):
     def __init__(self, dim, mu0=None, Psi0=None, kappa0=0.01, nu0=None, seed=0):
         """
         Initialize the Normal-Wishart distribution.
-        
+
         Args:
             dim: Dimension of the parameter space
             mu0: Initial mean vector (default: zeros)
@@ -47,27 +48,27 @@ class NormalWishartDistribution(VariationalDistribution):
         self.dim = dim
         self.kappa0 = kappa0
         self.nu0 = nu0 if nu0 is not None else dim + 3
-        
+
         # Initialize parameters
         self.mu = mu0 if mu0 is not None else jnp.zeros(dim)
         self.Psi = Psi0 if Psi0 is not None else jnp.eye(dim)
         self.kappa = kappa0
         self.nu = self.nu0
-        
+
         # Initialize PRNG key
         self.prng = random.PRNGKey(seed)
-        
+
         # Cache digamma values
         self._digamma_cache = digamma((self.nu + 1 - jnp.arange(1, dim + 1)) / 2)
 
     def sample(self, n_samples=1, key=None):
         """
         Sample from the Normal-Wishart distribution.
-        
+
         Args:
             n_samples: Number of samples to generate
             key: PRNG key for sampling
-            
+
         Returns:
             Tuple of (z, Lambda) samples, where:
             - z is of shape (n_samples, dim)
@@ -76,67 +77,65 @@ class NormalWishartDistribution(VariationalDistribution):
         # Get PRNG key
         if key is None:
             key = self.prng
-        
+
         # Ensure key is a proper PRNGKey
-        if hasattr(key, 'shape') and key.shape != (2,):
+        if hasattr(key, "shape") and key.shape != (2,):
             # If key is not a proper shape, generate a new one
             raise ValueError("Invalid key shape")
-        
+
         key, sample_key = random.split(key)
-        
+
         # Handle n_samples if it's a JAX array
         if isinstance(n_samples, jnp.ndarray):
             n_samples = int(n_samples.item())
-        
+
         # Define function for single sample
         def single_sample(key):
             # Split key for Wishart and Normal sampling
             key1, key2, key3 = random.split(key, 3)
-            
+
             # Sample from Wishart distribution
             Lambda = _wishart(key1, self.nu, self.Psi)
-            
+
             # Add a tiny jitter *before* the inversion
             cov = jnp.linalg.inv(self.kappa * Lambda) + 1e-6 * jnp.eye(self.dim)
-            
+
             # Sample from multivariate normal
-            z = random.multivariate_normal(
-                key2,
-                mean=self.mu,
-                cov=cov
-            )
-            
+            z = random.multivariate_normal(key2, mean=self.mu, cov=cov)
+
             # If the draw is bad (NaN/Inf) – resample once
             bad = jnp.isnan(z).any() | jnp.isinf(z).any()
-            z = jax.lax.cond(bad,
-                           lambda _: random.normal(key3, (self.dim,))*0.01,  # tiny back-up draw
-                           lambda _: z,
-                           operand=None)
-            
+            z = jax.lax.cond(
+                bad,
+                lambda _: random.normal(key3, (self.dim,)) * 0.01,  # tiny back-up draw
+                lambda _: z,
+                operand=None,
+            )
+
             # Clip parameters to prevent extremely large values
             z = jnp.clip(z, -15.0, 15.0)
-            
+
             return z, Lambda
-        
+
         # Handle single sample case
         if n_samples == 1:
             z, Lambda = single_sample(sample_key)
             # Add the missing sample dimension
-            z = z[None, ...]                  # (1, d)
-            Lambda = Lambda[None, ...]        # (1, d, d)
+            z = z[None, ...]  # (1, d)
+            Lambda = Lambda[None, ...]  # (1, d, d)
             return z, Lambda
-        
+
         # Handle multiple samples using vmap
         keys = random.split(sample_key, n_samples)
         z_samples, Lambda_samples = jax.vmap(single_sample)(keys)
-        
+
         return z_samples, Lambda_samples
 
     def log_prob(self, samples):
         """Return log q(μ,Λ).  `samples` is tuple (mu, Lambda)."""
         mu, Lambda = samples
         d = self.dim
-        
+
         # Handle both single and batch samples
         if mu.ndim == 1:  # Single sample
             # log Wishart density (up to constant)
@@ -155,11 +154,11 @@ class NormalWishartDistribution(VariationalDistribution):
         else:  # Batch samples
             S = mu.shape[0]
 
-            logdet_L = jnp.linalg.slogdet(Lambda)[1]       # (S,)
+            logdet_L = jnp.linalg.slogdet(Lambda)[1]  # (S,)
 
             # trace(Ψ Λ_s)  for every sample  s = 1 … S
             #   shape: Ψ (d,d)  with Λ (S,d,d)  →  (S,)
-            trace_Psi_L = jnp.einsum('ij,sji->s', self.Psi, Lambda)
+            trace_Psi_L = jnp.einsum("ij,sji->s", self.Psi, Lambda)
 
             log_W = (
                 0.5 * (self.nu - d - 1) * logdet_L
@@ -167,35 +166,42 @@ class NormalWishartDistribution(VariationalDistribution):
                 - 0.5 * self.nu * _logdet_and_const(self.Psi, d)
             )
 
-            diff   = mu - self.mu                       # (S,d)
-            quad   = jnp.einsum('si,sij,sj->s', diff, self.kappa * Lambda, diff)
+            diff = mu - self.mu  # (S,d)
+            quad = jnp.einsum("si,sij,sj->s", diff, self.kappa * Lambda, diff)
 
             log_N = (
                 -0.5 * d * jnp.log(2 * jnp.pi)
-                + 0.5 * logdet_L + d * 0.5 * jnp.log(self.kappa)   # since Λ → κΛ
+                + 0.5 * logdet_L
+                + d * 0.5 * jnp.log(self.kappa)  # since Λ → κΛ
                 - 0.5 * quad
             )
 
-            return log_W + log_N                      # (S,)
+            return log_W + log_N  # (S,)
 
     def get_params(self):
         return dict(mu=self.mu, Psi=self.Psi, kappa=self.kappa, nu=self.nu)
 
     def set_params(self, params):
-        self.mu = params['mu']
-        self.Psi = params['Psi']
-        self.kappa = params['kappa']
-        self.nu = params['nu']
+        self.mu = params["mu"]
+        self.Psi = params["Psi"]
+        self.kappa = params["kappa"]
+        self.nu = params["nu"]
 
     # ------------------------------------------------------------------
     # QNG‑specific helpers ---------------------------------------------
     # ------------------------------------------------------------------
-    def compute_update_targets(self,
-                           f_fn, f_grad_fn, f_hess_fn,
-                           N, n_samples=1, key=None,
-                           add_prior=True):
+    def compute_update_targets(
+        self,
+        f_fn,
+        f_grad_fn,
+        f_hess_fn,
+        N,
+        n_samples=1,
+        key=None,
+        add_prior=True,
+    ):
         """Compute target parameter values for natural gradient update.
-        
+
         Parameters
         ----------
         f_fn : callable
@@ -212,7 +218,7 @@ class NormalWishartDistribution(VariationalDistribution):
             Random key for sampling. If None, uses self.prng
         add_prior : bool, optional
             Whether to add prior terms to the gradients, by default True
-            
+
         Returns
         -------
         dict
@@ -225,52 +231,55 @@ class NormalWishartDistribution(VariationalDistribution):
         if key is None:
             key = self.prng
             self.prng, key = random.split(self.prng)
-            
+
         # Generate samples
         batch_z, batch_Lambda = self.sample(n_samples=n_samples, key=key)
-        
-        S = batch_z.shape[0]               # minibatch size
+
+        S = batch_z.shape[0]  # minibatch size
         d = self.dim
         scale = N / S
 
         # ------------------------------------------------------------------
         # 1. evaluate model pieces
-        f_vals   = jax.vmap(f_fn)(batch_z)              # (S,)
-        grad_f   = jax.vmap(f_grad_fn)(batch_z)         # (S,d)
-        hess_f   = jax.vmap(f_hess_fn)(batch_z)         # (S,d,d)
+        f_vals = jax.vmap(f_fn)(batch_z)  # (S,)
+        grad_f = jax.vmap(f_grad_fn)(batch_z)  # (S,d)
+        hess_f = jax.vmap(f_hess_fn)(batch_z)  # (S,d,d)
 
         # ------------------------------------------------------------------
         # 2. likelihood gradients (vectorised MC)
-        g_mu_data      = scale * jnp.mean(grad_f, axis=0)
-        S_mats         = jax.vmap(jnp.linalg.inv)(batch_Lambda)
-        trSH           = jnp.einsum('sij,sji->s', S_mats, hess_f)
-        g_kappa_data   = scale * (-0.5 / self.kappa ** 2) * jnp.mean(trSH)
-        Psi_inv        = jnp.linalg.inv(self.Psi)
-        score_Psi      = 0.5 * jnp.einsum('ij,sjk,kl->sil', Psi_inv, batch_Lambda, Psi_inv) - 0.5 * self.nu * Psi_inv
-        g_Psi_data     = scale * jnp.mean(f_vals[:, None, None] * score_Psi, axis=0)
-        g_Psi_data     = 0.5 * (g_Psi_data + g_Psi_data.T)
-        logdet_L       = jnp.linalg.slogdet(batch_Lambda)[1]
-        digamma_sum    = jnp.sum(self._digamma_cache)  # Use cached value
-        score_nu       = 0.5 * (logdet_L
-                                - d * jnp.log(2.)
-                                - jnp.linalg.slogdet(self.Psi)[1]
-                                - digamma_sum)
-        g_nu_data      = scale * jnp.mean(f_vals * score_nu)
+        g_mu_data = scale * jnp.mean(grad_f, axis=0)
+        S_mats = jax.vmap(jnp.linalg.inv)(batch_Lambda)
+        trSH = jnp.einsum("sij,sji->s", S_mats, hess_f)
+        g_kappa_data = scale * (-0.5 / self.kappa**2) * jnp.mean(trSH)
+        Psi_inv = jnp.linalg.inv(self.Psi)
+        score_Psi = (
+            0.5 * jnp.einsum("ij,sjk,kl->sil", Psi_inv, batch_Lambda, Psi_inv)
+            - 0.5 * self.nu * Psi_inv
+        )
+        g_Psi_data = scale * jnp.mean(f_vals[:, None, None] * score_Psi, axis=0)
+        g_Psi_data = 0.5 * (g_Psi_data + g_Psi_data.T)
+        logdet_L = jnp.linalg.slogdet(batch_Lambda)[1]
+        digamma_sum = jnp.sum(self._digamma_cache)  # Use cached value
+        score_nu = 0.5 * (
+            logdet_L - d * jnp.log(2.0) - jnp.linalg.slogdet(self.Psi)[1] - digamma_sum
+        )
+        g_nu_data = scale * jnp.mean(f_vals * score_nu)
 
         # ------------------------------------------------------------------
         # 3. add **prior** terms (Eqs. 29a–29d) if requested
         if add_prior:
-            g_mu  = g_mu_data  - self.nu * self.Psi @ self.mu
-            g_kappa = (g_kappa_data
-                    - 0.5 * d * (self.kappa - 1.) / self.kappa)
-            g_Psi = (g_Psi_data
-                    + 0.5 * self.nu * (jnp.linalg.inv(self.Psi)
-                                        - jnp.outer(self.mu, self.mu)))
-            trigamma_d = mvtrigamma(self.nu / 2., d)
-            g_nu = (g_nu_data
-                    + 0.5 * d
-                    - 0.5 * self.mu @ (self.Psi @ self.mu)
-                    - 0.25 * (self.nu - d - 1.) * trigamma_d)
+            g_mu = g_mu_data - self.nu * self.Psi @ self.mu
+            g_kappa = g_kappa_data - 0.5 * d * (self.kappa - 1.0) / self.kappa
+            g_Psi = g_Psi_data + 0.5 * self.nu * (
+                jnp.linalg.inv(self.Psi) - jnp.outer(self.mu, self.mu)
+            )
+            trigamma_d = mvtrigamma(self.nu / 2.0, d)
+            g_nu = (
+                g_nu_data
+                + 0.5 * d
+                - 0.5 * self.mu @ (self.Psi @ self.mu)
+                - 0.25 * (self.nu - d - 1.0) * trigamma_d
+            )
         else:
             g_mu = g_mu_data
             g_kappa = g_kappa_data
@@ -280,21 +289,24 @@ class NormalWishartDistribution(VariationalDistribution):
         # ------------------------------------------------------------------
         # 4. θ‑space, horizontal projection
         gθ1, gθ2, gθ3, gθ4 = self.chain_rule_standard_to_expectation_parameters(
-            g_mu, g_kappa, g_Psi, g_nu
+            g_mu,
+            g_kappa,
+            g_Psi,
+            g_nu,
         )
-        gθ1, gθ2, gθ3, gθ4 = self.projection_on_horizontal_space(
-            gθ1, gθ2, gθ3, gθ4
-        )
+        gθ1, gθ2, gθ3, gθ4 = self.projection_on_horizontal_space(gθ1, gθ2, gθ3, gθ4)
 
         # Sanity check that all target values are finite
         for name, g in zip(("θ1", "θ2", "θ3", "θ4"), (gθ1, gθ2, gθ3, gθ4)):
             assert jnp.isfinite(g).all(), f"non-finite gradient in {name}"
 
-        return dict(target_theta1=gθ1,
-                    target_theta2=gθ2,
-                    target_theta3=gθ3,
-                    target_theta4=gθ4)
-    
+        return dict(
+            target_theta1=gθ1,
+            target_theta2=gθ2,
+            target_theta3=gθ3,
+            target_theta4=gθ4,
+        )
+
     def projection_on_horizontal_space(
         self,
         g_theta1: jnp.ndarray,
@@ -311,7 +323,10 @@ class NormalWishartDistribution(VariationalDistribution):
         """
         # λ‑coordinates at the current point
         lam1, lam2, lam3, _ = self.standard_to_natural_parameters(
-            self.mu, self.Psi, self.kappa, self.nu
+            self.mu,
+            self.Psi,
+            self.kappa,
+            self.nu,
         )
 
         # promote to f64 just for the scalar contractions
@@ -319,41 +334,32 @@ class NormalWishartDistribution(VariationalDistribution):
         lam2_f64 = lam2.astype(jnp.float64)
         lam3_f64 = jnp.asarray(lam3, dtype=jnp.float64)
 
-        g1_f64   = g_theta1.astype(jnp.float64)
-        g2_f64   = g_theta2.astype(jnp.float64)
-        g3_f64   = jnp.asarray(g_theta3, dtype=jnp.float64)
+        g1_f64 = g_theta1.astype(jnp.float64)
+        g2_f64 = g_theta2.astype(jnp.float64)
+        g3_f64 = jnp.asarray(g_theta3, dtype=jnp.float64)
 
-        num = (
-            jnp.dot(g1_f64,  lam1_f64)
-            - jnp.sum(g2_f64 * lam2_f64)
-            + g3_f64 * lam3_f64
-        )
-        den = (
-            jnp.dot(lam1_f64, lam1_f64)
-            + jnp.sum(lam2_f64 * lam2_f64)
-            + lam3_f64 ** 2
-            + eps
-        )
-        c = num / den                      # float64 scalar
+        num = jnp.dot(g1_f64, lam1_f64) - jnp.sum(g2_f64 * lam2_f64) + g3_f64 * lam3_f64
+        den = jnp.dot(lam1_f64, lam1_f64) + jnp.sum(lam2_f64 * lam2_f64) + lam3_f64**2 + eps
+        c = num / den  # float64 scalar
 
         # back to original dtype
         c = jnp.asarray(c, dtype=jnp.float32)
 
         g1_h = g_theta1 - c * lam1
-        g2_h = g_theta2 + c * lam2         # sign because v₂ = −λ₂
+        g2_h = g_theta2 + c * lam2  # sign because v₂ = −λ₂
         g3_h = g_theta3 - c * lam3
-        g4_h = g_theta4                    # already horizontal
+        g4_h = g_theta4  # already horizontal
 
         # keep symmetry
         g2_h = 0.5 * (g2_h + g2_h.T)
         return g1_h, g2_h, g3_h, g4_h
-    
+
     def chain_rule_standard_to_expectation_parameters(self, g_mu, g_kappa, g_Psi, g_nu):
         """Chain rule from standard parameters to expectation parameters.
-        
+
         Maps gradients with respect to standard parameters (mu, kappa, Psi, nu)
         to gradients with respect to expectation parameters (theta1, theta2, theta3, theta4).
-        
+
         Parameters
         ----------
         g_mu : array-like of shape (dim,)
@@ -364,7 +370,7 @@ class NormalWishartDistribution(VariationalDistribution):
             Gradient with respect to Psi
         g_nu : float
             Gradient with respect to nu
-        
+
         Returns
         -------
         tuple
@@ -376,36 +382,41 @@ class NormalWishartDistribution(VariationalDistribution):
         """
         d = self.dim
         mu, Psi, kappa, nu = self.mu, self.Psi, self.kappa, self.nu
-        
+
         # Calculate multivariate trigamma function using our helper function
-        trig_d = mvtrigamma(nu/2, d)
-        
+        trig_d = mvtrigamma(nu / 2, d)
+
         # Compute gradients in expectation parameter space
         # g3 = -(κ^2/d) * ∇κ
         g_theta3 = -(kappa**2 / d) * g_kappa
-        
+
         # g1 = (Ψ \ ∇μ) / ν  -  2g3*μ
         # Using solve instead of inverse for numerical stability
         g_theta1 = jnp.linalg.solve(Psi, g_mu) / nu - 2 * g_theta3 * mu
-        
+
         # denom = d - 0.5*ν*trigamma_d(ν/2, d)
         denom = d - 0.5 * nu * trig_d
-        
+
         # g4 = (tr(Ψ*∇Ψ) - ν*∇ν) / denom
         g_theta4 = (jnp.trace(Psi @ g_Psi) - nu * g_nu) / denom
-        
+
         # G2 = (∇Ψ - ν*g1*μ' - ν*g3*μ*μ' - g4*inv(Ψ)) / ν
         Psi_inv = jnp.linalg.inv(Psi)  # Calculate inverse once
-        g_theta2 = (g_Psi - nu * jnp.outer(g_theta1, mu) - nu * g_theta3 * jnp.outer(mu, mu) - g_theta4 * Psi_inv) / nu
-        
+        g_theta2 = (
+            g_Psi
+            - nu * jnp.outer(g_theta1, mu)
+            - nu * g_theta3 * jnp.outer(mu, mu)
+            - g_theta4 * Psi_inv
+        ) / nu
+
         # G2 = 0.5*(G2 + G2')  # Symmetrize
         g_theta2 = 0.5 * (g_theta2 + g_theta2.T)
-        
+
         return g_theta1, g_theta2, g_theta3, g_theta4
 
     def natural_to_standard_parameters(self, theta1, theta2, theta3, theta4):
         """Map natural parameters to standard parameters.
-        
+
         Parameters
         ----------
         theta1 : array-like of shape (dim,)
@@ -416,7 +427,7 @@ class NormalWishartDistribution(VariationalDistribution):
             Third natural parameter (scalar)
         theta4 : float
             Fourth natural parameter (scalar)
-            
+
         Returns
         -------
         tuple
@@ -429,23 +440,23 @@ class NormalWishartDistribution(VariationalDistribution):
         # Following the Julia implementation:
         # (-(1/2) * η1/η3, cholinv(-2*η2 + (1/2)*η1*η1'/(η3)), -2*η3, length(η1) + 2*η4)
         d = theta1.shape[0]  # dimensionality
-        
+
         # Calculate mu
-        mu = -(1/2) * theta1 / theta3
-        
+        mu = -(1 / 2) * theta1 / theta3
+
         # Calculate Psi
         kronecker_term = jnp.outer(theta1, theta1) / (2 * theta3)
         Psi = jnp.linalg.inv(-2 * theta2 + kronecker_term)
-        
+
         # Calculate kappa and nu
         kappa = -2 * theta3
         nu = d + 2 * theta4
-        
+
         return mu, Psi, kappa, nu
-    
+
     def standard_to_natural_parameters(self, mu, Psi, kappa, nu):
         """Map standard parameters to natural parameters.
-        
+
         Parameters
         ----------
         mu : array-like of shape (dim,)
@@ -456,7 +467,7 @@ class NormalWishartDistribution(VariationalDistribution):
             Precision scaling
         nu : float
             Degrees of freedom
-            
+
         Returns
         -------
         tuple
@@ -469,56 +480,53 @@ class NormalWishartDistribution(VariationalDistribution):
         # Following the Julia implementation:
         # (λ*μ, (-1/2)*(cholinv(S) + λ*μ*μ'), -λ/2, (ν-length(μ))/2)
         d = mu.shape[0]  # dimensionality
-        
+
         # Calculate theta1
         theta1 = kappa * mu
-        
+
         # Calculate theta2
         Psi_inv = jnp.linalg.inv(Psi)
         outer_term = kappa * jnp.outer(mu, mu)
-        theta2 = (-1/2) * (Psi_inv + outer_term)
-        
+        theta2 = (-1 / 2) * (Psi_inv + outer_term)
+
         # Calculate theta3 and theta4
         theta3 = -kappa / 2
         theta4 = (nu - d) / 2
-        
+
         return theta1, theta2, theta3, theta4
 
     def _trust_region(self, gθ1, gθ2, gθ3, gθ4, max_norm=30.0):
         """Apply trust region constraint to natural gradient updates.
-        
+
         This prevents unbounded natural gradient steps by scaling the updates
         when their norm exceeds a threshold.
-        
+
         Parameters
         ----------
         gθ1, gθ2, gθ3, gθ4 : array-like
             Natural gradient components
         max_norm : float
             Maximum allowed norm for the combined gradient
-            
+
         Returns
         -------
         tuple
             Scaled gradient components
         """
         # Compute the norm of the combined gradient
-        norm_sq = (jnp.sum(gθ1**2) + 
-                   jnp.sum(gθ2**2) +
-                   gθ3**2 +
-                   gθ4**2)
+        norm_sq = jnp.sum(gθ1**2) + jnp.sum(gθ2**2) + gθ3**2 + gθ4**2
         norm = jnp.sqrt(norm_sq)
-        
+
         # Compute scaling factor (min(1, max_norm/norm))
         scale = jnp.minimum(1.0, max_norm / (norm + 1e-9))
-        
+
         # Apply scaling
         return gθ1 * scale, gθ2 * scale, gθ3 * scale, gθ4 * scale
 
     def natural_gradient_update(self, targets, beta):
         """
         Update parameters using natural gradient in theta space.
-        
+
         Args:
             targets: Dictionary containing theta-space gradient targets
                 'target_theta1': First natural parameter gradient
@@ -526,55 +534,61 @@ class NormalWishartDistribution(VariationalDistribution):
                 'target_theta3': Third natural parameter gradient (scalar)
                 'target_theta4': Fourth natural parameter gradient (scalar)
             beta: Step size
-            
+
         Returns:
             Updated parameters
         """
         # Get current natural parameters
         lambda1, lambda2, lambda3, lambda4 = self.standard_to_natural_parameters(
-            self.mu, self.Psi, self.kappa, self.nu
+            self.mu,
+            self.Psi,
+            self.kappa,
+            self.nu,
         )
-        
+
         # Extract gradients
-        gθ1 = targets['target_theta1']
-        gθ2 = targets['target_theta2']
-        gθ3 = targets['target_theta3'] 
-        gθ4 = targets['target_theta4']
-        
+        gθ1 = targets["target_theta1"]
+        gθ2 = targets["target_theta2"]
+        gθ3 = targets["target_theta3"]
+        gθ4 = targets["target_theta4"]
+
         # Apply trust-region constraint
         gθ1, gθ2, gθ3, gθ4 = self._trust_region(gθ1, gθ2, gθ3, gθ4)
-        
+
         # Update natural parameters with trust-region constrained gradients
         # Multiply by beta to control step size
         lambda1 += beta * gθ1
         lambda2 += beta * gθ2
         lambda3 += beta * gθ3
         lambda4 += beta * gθ4
-        
+
         # Convert back to standard parameters
         mu_new, Psi_new, kappa_new, nu_new = self.natural_to_standard_parameters(
-            lambda1, lambda2, lambda3, lambda4
+            lambda1,
+            lambda2,
+            lambda3,
+            lambda4,
         )
-        
+
         # Clip parameters for stability
         mu_new = jnp.clip(mu_new, -100.0, 100.0)
         kappa_new = jnp.clip(kappa_new, 0.01, 1000.0)
         nu_new = jnp.clip(nu_new, self.dim - 1 + 1e-6, 1000.0)
-        
+
         # Update parameters
         self.mu = mu_new
         self.kappa = kappa_new
         self.Psi = Psi_new
         self.nu = nu_new
-        
+
         # Update digamma cache
         self._digamma_cache = digamma((self.nu + 1 - jnp.arange(1, self.dim + 1)) / 2)
-        
+
         return self.get_params()
 
     def compute_expectation_parameters(self, mu=None, Psi=None, kappa=None, nu=None):
         """Compute expectation parameters from standard parameters.
-        
+
         Parameters
         ----------
         mu : array-like, optional
@@ -585,7 +599,7 @@ class NormalWishartDistribution(VariationalDistribution):
             Precision scaling. If None, uses self.kappa.
         nu : float, optional
             Degrees of freedom. If None, uses self.nu.
-            
+
         Returns
         -------
         Tuple of (theta1, theta2, theta3, theta4) expectation parameters.
@@ -595,22 +609,22 @@ class NormalWishartDistribution(VariationalDistribution):
         Psi = self.Psi if Psi is None else Psi
         kappa = self.kappa if kappa is None else kappa
         nu = self.nu if nu is None else nu
-        
+
         # Compute expectation parameters
         theta1 = nu * Psi @ mu
         theta2 = nu * Psi
-        theta3 = nu * mu @ Psi @ mu + d/kappa
-        
+        theta3 = nu * mu @ Psi @ mu + d / kappa
+
         # Multivariate digamma for theta4
-        mvdigamma_val = mvdigamma(nu/2, d)
+        mvdigamma_val = mvdigamma(nu / 2, d)
         theta4 = jnp.linalg.slogdet(Psi)[1] + d * jnp.log(2) + mvdigamma_val
-        
+
         return theta1, theta2, theta3, theta4
-        
+
     def marginal_mean_std(self):
         """
         Compute the marginal mean and standard deviation of the parameters.
-        
+
         Returns:
             (mean, std): Tuple containing
                 - mean: array of shape (dim,) - marginal mean (same as self.mu)
@@ -619,18 +633,19 @@ class NormalWishartDistribution(VariationalDistribution):
         # Marginal distribution of the mean μ is a multivariate t-distribution
         # with mean = self.mu, scale = (self.Psi * (self.kappa + 1)) / (self.kappa * (self.nu - self.dim + 1)),
         # and degrees of freedom = self.nu - self.dim + 1
-        
+
         # Compute effective degrees of freedom (df)
         df = self.nu - self.dim - 1
-        
+
         # Ensure df is positive (a requirement for a valid t-distribution)
         df = jnp.maximum(df, 1e-6)
-        
+
         # Compute scale matrix
         scale_matrix = jnp.linalg.inv(self.Psi) / (self.kappa * df)
         std = jnp.sqrt(jnp.diag(scale_matrix))
-        
+
         return self.mu, std
+
 
 # ---------------------------------------------------------------------
 # Internal helper – Bartlett decomposition
@@ -638,12 +653,12 @@ class NormalWishartDistribution(VariationalDistribution):
 def _wishart(key, nu, scale):
     """
     Draw a sample from a Wishart distribution.
-    
+
     Args:
         key: PRNG key
         nu: Degrees of freedom
         scale: Scale matrix
-        
+
     Returns:
         Sample from Wishart(ν, Ψ) distribution
     """

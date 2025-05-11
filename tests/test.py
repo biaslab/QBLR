@@ -23,25 +23,29 @@ torch.manual_seed(42)  # for creating consistent initial parameters across runs
 cov_multiplier = 2
 n_per_component = 5
 
-dataset_1 = np.random.multivariate_normal(mean=np.array([1, 1]), cov=np.array([
-    [0.1, 0.05],
-    [0.05, 0.1]
-]) * cov_multiplier, size=n_per_component)  # top right
+dataset_1 = np.random.multivariate_normal(
+    mean=np.array([1, 1]),
+    cov=np.array([[0.1, 0.05], [0.05, 0.1]]) * cov_multiplier,
+    size=n_per_component,
+)  # top right
 
-dataset_2 = np.random.multivariate_normal(mean=np.array([-1, -1]), cov=np.array([
-    [0.1, 0.05],
-    [0.05, 0.1]
-]) * cov_multiplier, size=n_per_component)  # bottom left
+dataset_2 = np.random.multivariate_normal(
+    mean=np.array([-1, -1]),
+    cov=np.array([[0.1, 0.05], [0.05, 0.1]]) * cov_multiplier,
+    size=n_per_component,
+)  # bottom left
 
-dataset_3 = np.random.multivariate_normal(mean=np.array([1, -1]), cov=np.array([
-    [0.1, -0.05],
-    [-0.05, 0.1]
-]) * cov_multiplier, size=n_per_component)  # bottom right
+dataset_3 = np.random.multivariate_normal(
+    mean=np.array([1, -1]),
+    cov=np.array([[0.1, -0.05], [-0.05, 0.1]]) * cov_multiplier,
+    size=n_per_component,
+)  # bottom right
 
-dataset_4 = np.random.multivariate_normal(mean=np.array([-1, 1]), cov=np.array([
-    [0.1, -0.05],
-    [-0.05, 0.1]
-]) * cov_multiplier, size=n_per_component)  # top left
+dataset_4 = np.random.multivariate_normal(
+    mean=np.array([-1, 1]),
+    cov=np.array([[0.1, -0.05], [-0.05, 0.1]]) * cov_multiplier,
+    size=n_per_component,
+)  # top left
 
 dataset = np.vstack([dataset_1, dataset_2, dataset_3, dataset_4])
 dataset_torch = torch.from_numpy(dataset)
@@ -53,15 +57,15 @@ assert np.allclose(dataset, dataset_torch.numpy())
 # The reason why I'm using deepcopy here is because the numpy() method actually (surprisingly!) returns a reference to
 # the original tensor. If the numpy version is modified, the original PyTorch tensor is modified.
 
-model_vectorized = STMMVectorized(
-    p=2, g=4, v=2, tune_v=True
-)
+model_vectorized = STMMVectorized(p=2, g=4, v=2, tune_v=True)
 model_loop = STMMLoop(
-    p=2, g=4, v=2,
+    p=2,
+    g=4,
+    v=2,
     pi_init=deepcopy(model_vectorized.pi.numpy()),
     mus_init=deepcopy(model_vectorized.mus.numpy()),
     Sigmas_init=deepcopy(model_vectorized.Sigmas.numpy()),
-    tune_v=True
+    tune_v=True,
 )
 
 # Sanity check
@@ -79,7 +83,6 @@ print("Sanity tests passed!")
 # Train one iteration at a time and compare parameter values
 
 for iteration in tqdm(range(10)):
-
     model_loop.fit_one_iter(dataset)
     model_vectorized.fit_one_iter(dataset_torch)
 

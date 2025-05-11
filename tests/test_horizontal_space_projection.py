@@ -2,7 +2,6 @@
 # tests/test_projection_normal_wishart.py
 # ---------------------------------------------------------------------
 import pytest
-import jax
 import jax.numpy as jnp
 from jax import random
 
@@ -24,15 +23,13 @@ def test_projection_on_horizontal_space(dim):
     key = random.PRNGKey(9052025)
     key, *sub = random.split(key, 5)
 
-    mu  = random.normal(sub[0], (dim,))
-    A   = random.normal(sub[1], (dim, dim))
+    mu = random.normal(sub[0], (dim,))
+    A = random.normal(sub[1], (dim, dim))
     Psi = jnp.eye(dim) + A @ A.T
     kappa = 0.5 + random.uniform(sub[2])
-    nu    = dim + 1.0 + random.uniform(sub[3])
+    nu = dim + 1.0 + random.uniform(sub[3])
 
-    nw = NormalWishartDistribution(dim,
-                                   mu0=mu, Psi0=Psi,
-                                   kappa0=kappa, nu0=nu)
+    nw = NormalWishartDistribution(dim, mu0=mu, Psi0=Psi, kappa0=kappa, nu0=nu)
 
     lam1, lam2, lam3, lam4 = nw.standard_to_natural_parameters(mu, Psi, kappa, nu)
     v1, v2, v3, v4 = _vertical(lam1, lam2, lam3)
@@ -42,7 +39,7 @@ def test_projection_on_horizontal_space(dim):
     g1, g2, g3, g4 = alpha * v1, alpha * v2, alpha * v3, 0.0
     h1, h2, h3, h4 = nw.projection_on_horizontal_space(g1, g2, g3, g4)
 
-    tol = 5e-7        # ~0.4 · eps_f32
+    tol = 5e-7  # ~0.4 · eps_f32
 
     assert jnp.allclose(h1, 0.0, atol=tol)
     assert jnp.allclose(h2, 0.0, atol=tol)

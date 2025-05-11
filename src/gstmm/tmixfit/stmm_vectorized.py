@@ -1,19 +1,21 @@
+from functools import partial
+
+import numpy as np
+import pyro.distributions as dist2
 import torch
 import torch.distributions as dist
-import pyro.distributions as dist2
-import numpy as np
-from scipy.special import gamma, digamma
 from scipy.optimize import minimize_scalar
-from functools import partial
+from scipy.special import digamma, gamma
 
 from .stmm_abstract import STMMAbstract
 from .utils import batch_mahalanobis
 
-torch.set_default_tensor_type(torch.DoubleTensor)  # so that I don't have to worry about float or double
+torch.set_default_tensor_type(
+    torch.DoubleTensor,
+)  # so that I don't have to worry about float or double
 
 
 class STMMVectorized(STMMAbstract):
-
     """Vectorized implementation of STMM and EM in PyTorch."""
 
     def __init__(
@@ -24,9 +26,8 @@ class STMMVectorized(STMMAbstract):
         pi_init: torch.tensor = None,
         mus_init: torch.tensor = None,
         Sigmas_init: torch.tensor = None,
-        tune_v: bool = False
+        tune_v: bool = False,
     ):
-
         assert 1 < v <= 100
 
         self.p = p  # data dimension
@@ -38,10 +39,14 @@ class STMMVectorized(STMMAbstract):
 
         self.pi = pi_init if pi_init is not None else torch.ones(self.g) / self.g
         self.mus = mus_init if mus_init is not None else (torch.rand(self.g, self.p) - 0.5) * 2
-        self.Sigmas = Sigmas_init if Sigmas_init is not None else torch.eye(self.p).unsqueeze(0).repeat(self.g, 1, 1)
+        self.Sigmas = (
+            Sigmas_init
+            if Sigmas_init is not None
+            else torch.eye(self.p).unsqueeze(0).repeat(self.g, 1, 1)
+        )
         self.scale_trils = torch.linalg.cholesky(self.Sigmas)
 
-        assert self.pi.size() == (self.g, )
+        assert self.pi.size() == (self.g,)
         assert self.mus.size() == (self.g, self.p)
         assert self.Sigmas.size() == (self.g, self.p, self.p)
 
@@ -50,20 +55,23 @@ class STMMVectorized(STMMAbstract):
         self.update_distributions()
 
     def update_distributions(self) -> None:
-
         self.mix = dist.Categorical(self.pi)
         self.comp = dist2.MultivariateStudentT(
             loc=self.mus,
             scale_tril=self.scale_trils,  # lower triangular cholesky decomposition of cov matrix
-            df=self.vs
+            df=self.vs,
         )
-        self.stmm = dist.MixtureSameFamily(self.mix, self.comp)  # Student-t mixture model
+        self.stmm = dist.MixtureSameFamily(
+            self.mix,
+            self.comp,
+        )  # Student-t mixture model
 
     def loglik(self, data: torch.tensor) -> float:
-        return float(torch.sum(self.stmm.log_prob(data)))  # this returns one log prob per data point
+        return float(
+            torch.sum(self.stmm.log_prob(data)),
+        )  # this returns one log prob per data point
 
     def fit_one_iter(self, data: torch.tensor) -> None:
-        
         self.n = data.shape[0]
 
         # XXXXXXXXXXXXXXXXXXXX E step XXXXXXXXXXXXXXXXXXXX
@@ -71,12 +79,20 @@ class STMMVectorized(STMMAbstract):
         # (1) Estimating the tau matrix of shape (g, n)
         # (The following lines of code simply do vectorized Bayes rule.)
 
-        p_zij_equals_1 = self.pi.reshape(self.g, 1)  # (g, 1); first dim will be broadcasted from 1 to n
-        p_yj_given_zij_equals_1 = torch.exp(self.comp.log_prob(data.unsqueeze(1))).T  # (g, n); more on this in my blog
+        p_zij_equals_1 = self.pi.reshape(
+            self.g,
+            1,
+        )  # (g, 1); first dim will be broadcasted from 1 to n
+        p_yj_given_zij_equals_1 = torch.exp(
+            self.comp.log_prob(data.unsqueeze(1)),
+        ).T  # (g, n); more on this in my blog
 
         p_yj_and_yzij_equals_1 = p_zij_equals_1 * p_yj_given_zij_equals_1  # (g, n); the joint
 
-        p_yj = p_yj_and_yzij_equals_1.sum(dim=0).reshape(1, self.n)  # (1, n); summed over the component dim (indexed by i),
+        p_yj = p_yj_and_yzij_equals_1.sum(dim=0).reshape(
+            1,
+            self.n,
+        )  # (1, n); summed over the component dim (indexed by i),
         # zeroth dim will be broadcasted from 1 to g
 
         self.tau_matrix = p_yj_and_yzij_equals_1 / p_yj  # (g, n); or p_zij_equals_1_given_yj
@@ -86,18 +102,26 @@ class STMMVectorized(STMMAbstract):
         # data has shape (1, n, p)
         # mus has shape (g, 1, p)
 
-        demeaned_data = data.view(1, self.n, self.p) - self.mus.view(self.g, 1, self.p)  # (g, n, p); relied on broadcasting
+        demeaned_data = data.view(1, self.n, self.p) - self.mus.view(
+            self.g,
+            1,
+            self.p,
+        )  # (g, n, p); relied on broadcasting
         mahalanobis_distances = batch_mahalanobis(
             bL=self.scale_trils.view(self.g, 1, self.p, self.p),
-            bx=demeaned_data
+            bx=demeaned_data,
         )  # (g, n); for each of the g covariance matrices, evaluated mahalanobis distance for n data vectors
-        self.u_matrix = (self.vs.view(self.g, 1) + self.p) / (self.vs.view(self.g, 1) + mahalanobis_distances)
+        self.u_matrix = (self.vs.view(self.g, 1) + self.p) / (
+            self.vs.view(self.g, 1) + mahalanobis_distances
+        )
 
         # XXXXXXXXXXXXXXXXXXXX M step XXXXXXXXXXXXXXXXXXXX
 
         # (1) Getting updated pi of shape (g, )
 
-        self.pi = self.tau_matrix.sum(dim=1) / self.n  # sum over the first dim of shape (g, n), and get (g, )
+        self.pi = (
+            self.tau_matrix.sum(dim=1) / self.n
+        )  # sum over the first dim of shape (g, n), and get (g, )
 
         # (2) Getting updated mus of shape (g, p)
 
@@ -145,15 +169,20 @@ class STMMVectorized(STMMAbstract):
         # Since tau_matrix * u_matrix has shape (g, n), it was easier for me to just pick Y since it has shape (g, n, p)
         # and hence broadcasting can be done easily by appending a dimension to tau_matrix * u_matrix.
 
-        demeaned_data_new = data.view(1, self.n, self.p) - self.mus.view(self.g, 1, self.p)  # (g, n, p)
+        demeaned_data_new = data.view(1, self.n, self.p) - self.mus.view(
+            self.g,
+            1,
+            self.p,
+        )  # (g, n, p)
         self.Sigmas = torch.bmm(
             demeaned_data_new.transpose(2, 1),  # (g, p, n)
-            demeaned_data_new * self.tau_matrix.view(self.g, self.n, 1) * self.u_matrix.view(self.g, self.n, 1)  # (g, n, p)
+            demeaned_data_new
+            * self.tau_matrix.view(self.g, self.n, 1)
+            * self.u_matrix.view(self.g, self.n, 1),  # (g, n, p)
         ) / (self.tau_matrix * self.u_matrix).sum(dim=1).view(self.g, 1, 1)
         self.scale_trils = torch.linalg.cholesky(self.Sigmas)
 
         if self.tune_v:  # the only part that does not rely on PyTorch
-
             # vs_to_try = np.linspace(3, 100, 20)
             # objectives = [self.objective_to_minimize_for_vi(vi=vi, i=0, vi_old=self.vs[0]) for vi in vs_to_try]
             #
@@ -163,24 +192,35 @@ class STMMVectorized(STMMAbstract):
             # plt.show()
 
             for i in range(self.g):
-
                 self.vs[i] = minimize_scalar(
-                    fun=partial(self.objective_to_minimize_for_vi, i=i, vi_old=float(self.vs[i])),
+                    fun=partial(
+                        self.objective_to_minimize_for_vi,
+                        i=i,
+                        vi_old=float(self.vs[i]),
+                    ),
                     bounds=(1, 100),
-                    method='bounded'
+                    method="bounded",
                 ).x
 
         self.update_distributions()
 
     def objective_to_minimize_for_vi(self, vi: float, i: int, vi_old: float) -> float:
         """Equation 25 of paper (there was an error in this equation: there shouldn't be a sum over j)"""
-        a = torch.sum(self.tau_matrix[i]) * (- np.log(gamma(0.5 * vi)) + 0.5 * vi * np.log(0.5 * vi))
+        a = torch.sum(self.tau_matrix[i]) * (-np.log(gamma(0.5 * vi)) + 0.5 * vi * np.log(0.5 * vi))
         b = torch.sum(
-            self.tau_matrix[i] * (
-                0.5 * vi * (torch.log(self.u_matrix[i]) - self.u_matrix[i] + digamma((vi_old + self.p) / 2) - np.log((vi_old + self.p) / 2))
-            )
+            self.tau_matrix[i]
+            * (
+                0.5
+                * vi
+                * (
+                    torch.log(self.u_matrix[i])
+                    - self.u_matrix[i]
+                    + digamma((vi_old + self.p) / 2)
+                    - np.log((vi_old + self.p) / 2)
+                )
+            ),
         )
-        return - float(a + b)
+        return -float(a + b)
 
     def pdf(self, data: torch.tensor) -> torch.tensor:
         return torch.exp(self.stmm.log_prob(data))

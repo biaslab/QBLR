@@ -12,7 +12,7 @@ Run `src/demo_vectorized.py` to reproduce these figures (you'd need to change DO
 
 ## Intro
 
-This is a minimal Python package for fitting Student-t Mixture Models (STMM) to multi-dimensional datasets using the Expectation-Maximization (EM) algorithm. It has been *completely* vectorized using PyTorch (try to find a loop!) and is hence very, very fast compared to a naive loop-based implementation. 
+This is a minimal Python package for fitting Student-t Mixture Models (STMM) to multi-dimensional datasets using the Expectation-Maximization (EM) algorithm. It has been *completely* vectorized using PyTorch (try to find a loop!) and is hence very, very fast compared to a naive loop-based implementation.
 
 Positive things:
 
@@ -59,7 +59,7 @@ pip install numpy==1.19.5 scipy==1.6.2 torch==1.9.1 pyro-ppl==1.7.0 matplotlib==
 Use these within `src`:
 
 ```bash
-python test.py 
+python test.py
 ```
 
 ```bash
@@ -71,20 +71,20 @@ python demo_vectorized.py
 *Why are you using PyTorch for the vectorized version & Numpy for the loop version?*
 
 **Numpy and Scipy doesn't have a neat way for evaluating multiple data vectors simulatenously
-under multiple multivariate Student-t distributions.** 
+under multiple multivariate Student-t distributions.**
 
 I'm grateful that:
- 
+
 - PyTorch's developers have actually
 thought about this and have made this possible for Multivariate Gaussian, from which I borrowed
-the batch-mahalanobis code. 
-- pyro's team took the time to develop Multivariate Student-t in PyTorch's API. 
+the batch-mahalanobis code.
+- pyro's team took the time to develop Multivariate Student-t in PyTorch's API.
 
-If it weren't for these foundational stuff, I wouldn't have been able to develop this package. So, thanks a lot to them! 
+If it weren't for these foundational stuff, I wouldn't have been able to develop this package. So, thanks a lot to them!
 
-There are certainly things that I wrote in PyTorch that I could do in Numpy - like simple 
-matrix multiplications - but I wanted to be consistent. 
- 
+There are certainly things that I wrote in PyTorch that I could do in Numpy - like simple
+matrix multiplications - but I wanted to be consistent.
+
 *Could you talk more about learning the DOF parameter?*
 
 Two things.
