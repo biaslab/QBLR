@@ -3,321 +3,184 @@ from jax import random
 import numpy as np
 from scipy import stats
 import matplotlib.pyplot as plt
+import pytest
 
 from gstmm.vi.vi_distributions.normal_wishart import NormalWishartDistribution
 
 
-def test_normal_wishart_student_t_equivalence():
+@pytest.mark.parametrize("dim", [2, 3, 4])
+def test_normal_wishart_student_t_equivalence(dim):
     """
-    Test that Normal-Wishart distributions with the same ratio Ψ/κ, the same μ,
-    and the same ν all map to the same Student-t distribution when Λ is marginalized out.
+    If (μ, ν) are fixed and κ Ψ = constant, marginalising the
+    Normal–Wishart (μ, Ψ, κ, ν) over Λ yields the **same**
+    multivariate Student‑t distribution for every κ.
 
-    This test verifies the equivalence class statement:
-    {(μ, Ψ, κ, ν) : Ψ/κ = constant, μ = constant, ν = constant}
-    maps to a single multivariate Student-t distribution.
-
-    For a Normal-Wishart distribution with parameters (μ, Ψ, κ, ν),
-    where Λ ~ Wishart(ν, Ψ) and z|Λ ~ N(μ, (κΛ)^{-1}),
-    when Λ is marginalized out, we get a Student-t distribution with parameters:
-        location = μ
-        scale matrix = Ψ^(-1) / [κ(ν-d+1)]
-        df = ν-d+1
+    We check:
+        • sample mean  ≈ μ
+        • sample cov   ≈ theoretical cov (κ‑independent)
+        • empirical distribution identical across κ (KS test)
     """
-    # Test parameters
-    dim = 2
-    num_samples = 2000
-    key = random.PRNGKey(12345)
+    # ------------------------------------------------------------------ #
+    # set‑up                                                             #
+    # ------------------------------------------------------------------ #
+    num_samples = 100_000
+    key         = random.PRNGKey(12345)
 
-    # Fixed parameters for the equivalence class
-    mu = jnp.array([1.0, -0.5])
-    nu = dim + 5.0  # Ensure ν > d+1 for well-defined moments
-    student_t_df = nu - dim + 1
+    mu = jnp.linspace(1.0, -0.5, dim)            # fixed location
+    nu = dim + 5.0                               # > d + 1
+    df = nu - dim + 1                            # Student‑t d.o.f.
 
-    # Create base precision ratio structure
-    key, subkey = random.split(key)
-    A = random.normal(subkey, (dim, dim))
-    # Base ratio Ψ/κ (precision-like parameter)
-    base_psi_kappa_ratio = jnp.eye(dim) + 0.1 * (A @ A.T)
+    # choose **one** positive‑definite matrix  S = κ Ψ  (the constant product)
+    A = random.normal(key, (dim, dim))
+    S = jnp.eye(dim) + 0.1 * (A @ A.T)           # (d,d)  PD
 
-    # helper: theoretical scale / covariance for *each* κ
-    def expected_scale(kappa):
-        # Σκ = R⁻¹ / [ κ² (ν-d+1) ]
-        return jnp.linalg.inv(base_psi_kappa_ratio) / (kappa**2 * student_t_df)
+    kappas = jnp.array([1.0, 2.0, 0.5, 5.0])     # four κ values
+    K      = kappas.size
 
-    def expected_cov(kappa):
-        return expected_scale(kappa) * (student_t_df / (student_t_df - 2))
+    # Ψ_i chosen so that κ_i Ψ_i = S   (=> κ‑independent marginal)
+    psis = S[None, :, :] / kappas[:, None, None]   # shape (K,d,d)
 
-    print("\nTest parameters:")
-    print(f"  μ = {mu}")
-    print(f"  ν = {nu}")
-    print(f"  Student-t df = {student_t_df}")
-    print(f"  Base Ψ/κ ratio = \n{base_psi_kappa_ratio}")
-    print(f"  Expected Student-t scale = \n{expected_scale(1.0)}")
-    print(f"  Expected Student-t covariance = \n{expected_cov(1.0)}")
-
-    # List of different parameterizations that should yield the same Student-t
-    param_sets = [
-        1.0,  # Base case (κ=1)
-        2.0,  # Double kappa (κ=2)
-        0.5,  # Half kappa (κ=0.5)
-        5.0,  # Five times kappa (κ=5)
-    ]
-
-    nw_distributions = []
-
-    for kappa in param_sets:
-        # Scale Ψ to maintain the ratio Ψ/κ = constant
-        # This is critical: for the same Student-t, we need Ψ/κ = constant
-        Psi = kappa * base_psi_kappa_ratio
-
-        # Create the distribution
-        key, subkey = random.split(key)
-        dist = NormalWishartDistribution(
+    # ------------------------------------------------------------------ #
+    # sample once per κ                                                  #
+    # ------------------------------------------------------------------ #
+    dists = [
+        NormalWishartDistribution(
             dim=dim,
             mu0=mu,
-            Psi0=Psi,
-            kappa0=kappa,
+            Psi0=psis[i],
+            kappa0=float(kappas[i]),
             nu0=nu,
-            seed=int(random.uniform(subkey, (), minval=0, maxval=1000000)),
+            seed=0,
         )
-        nw_distributions.append(dist)
+        for i in range(K)
+    ]
 
-        # Print the parameters and expected Student-t parameters
-        print(f"\nParameters: kappa={kappa}")
-        print(f"  Psi = \n{Psi}")
-        print(f"  Psi/kappa ratio = \n{Psi/kappa}")
-        print(f"  Expected Student‑t scale matrix =\n{expected_scale(kappa)}")
+    sample_keys = random.split(key, K)
 
-        # Verify our formula: Ψ/κ should be constant across all parameterizations
-        assert jnp.allclose(Psi / kappa, base_psi_kappa_ratio, rtol=1e-5, atol=1e-5)
-    # Generate samples from each distribution and keep only z, marginalizing out Λ
-    z_samples = []
+    z_batches = []
+    for dist, k in zip(dists, sample_keys):
+        z, _ = dist.sample(n_samples=num_samples, key=k)  # (S,d)
+        z_batches.append(z)
 
-    for i, dist in enumerate(nw_distributions):
-        key, subkey = random.split(key)
-        samples = []
+    z_samples = jnp.stack(z_batches)                       # (K,S,d)
 
-        # Generate samples
-        for j in range(num_samples):
-            key, sample_key = random.split(key)
-            # Sample z and Λ, but only keep z (marginalizing out Λ)
-            z, _ = dist.sample(key=sample_key)
-            samples.append(
-                z[0]
-            )  # Extract the first element since sample now always returns a batch
+    # ------------------------------------------------------------------ #
+    # sample statistics                                                  #
+    # ------------------------------------------------------------------ #
+    sample_means = z_samples.mean(axis=1)                  # (K,d)
+    sample_covs  = jnp.stack([jnp.cov(z, rowvar=False) for z in z_samples])
 
-        z_samples.append(jnp.array(samples))
+    # theoretical Student‑t covariance  (independent of κ)
+    Sigma = jnp.linalg.inv(S) / df                         # scale matrix
+    cov_theory = Sigma * df / (df - 2)                     # cov = Σ·ν'/(ν'-2)
 
-        # Compute sample statistics
-        sample_mean = jnp.mean(z_samples[i], axis=0)
-        sample_cov = jnp.cov(z_samples[i], rowvar=False)
+    # broadcast to compare with (K,d,d)
+    covs_target = jnp.broadcast_to(cov_theory, sample_covs.shape)
 
-        print(f"\nDistribution {i} sample statistics:")
-        print(f"  Mean: {sample_mean} vs {mu}")
-        print(f"  Covariance: {sample_cov} vs {expected_cov(param_sets[i])}")
+    # ------------------------------------------------------------------ #
+    # assertions                                                         #
+    # ------------------------------------------------------------------ #
+    assert jnp.allclose(sample_means, mu, rtol=0.005, atol=0.005)
+    assert jnp.allclose(sample_covs,  covs_target, rtol=0.005, atol=0.005)
 
-        # Check that sample mean is close to μ
-        assert jnp.allclose(
-            sample_mean, mu, rtol=0.1, atol=0.1
-        ), f"Sample mean differs from μ for distribution {i}"
-
-        # Check that sample covariance is close to the expected one
-        assert jnp.allclose(
-            sample_cov, expected_cov(param_sets[i]), rtol=0.2, atol=0.2
-        ), f"Sample covariance differs from expected for distribution {i}"
-
-    # Statistical comparison using KS test
-    print("\nStatistical comparison of distributions:")
-
-    # Plot histograms for visual comparison
-    fig, axes = plt.subplots(2, 1, figsize=(10, 8))
-
-    for dim_idx in range(dim):
-        ax = axes[dim_idx]
-
-        for i, samples in enumerate(z_samples):
-            ax.hist(
-                np.array(samples[:, dim_idx]),
-                bins=50,
-                alpha=0.3,
-                label=f"Dist {i}",
-                density=True,
+    # ---- KS tests -------------------------------------------------------
+    alpha_global = 0.05
+    n_comparisons = (K - 1) * dim          # 3 * d
+    alpha_local = alpha_global / n_comparisons  # Bonferroni
+    base = z_samples[0] - mu 
+       # shape (S, dim)
+    for i in range(1, K):
+        for d in range(dim):
+            _, p = stats.ks_2samp(
+                np.asarray(base[:, d]),
+                np.asarray(z_samples[i][:, d] - mu[d]),
             )
-
-        ax.set_title(f"Dimension {dim_idx} distribution comparison")
-        ax.legend()
-
-    plt.tight_layout()
-    plt.savefig("student_t_comparison.png")
-    print("Saved histogram comparison to student_t_comparison.png")
-
-    # Compare κ‑scaled samples;   y = κ (z‑μ)  should be κ‑invariant
-    y_samples = [k * (s - mu) for k, s in zip(param_sets, z_samples)]
-    for i in range(1, len(y_samples)):
-        for dim_idx in range(dim):
-            base_samples = y_samples[0][:, dim_idx]
-            test_samples = y_samples[i][:, dim_idx]
-
-            ks_stat, p_value = stats.ks_2samp(
-                np.array(base_samples), np.array(test_samples)
-            )
-
-            print(f"KS test, distribution 0 vs {i}, dimension {dim_idx}:")
-            print(f"  KS statistic: {ks_stat}, p-value: {p_value}")
-
-            # For KS test, the null hypothesis is that the samples come from the same distribution.
-            # We want to NOT reject this null hypothesis, so we want p-values > 0.05.
-            # Null: the κ‑scaled distributions are identical.  We expect p‑value > .05.
-            assert (
-                p_value > 0.05
-            ), f"Distributions 0 and {i} differ significantly in dimension {dim_idx}"
+            assert p > alpha_local, (
+                f"KS‑test failed (p={p:.4f} ≤ {alpha_local:.4f}) "
+                f"for κ={float(kappas[i])} dim={d}"
+        )
 
 
 def test_normal_wishart_scale_invariance_fixed_seed():
-    """
-    Test that Student-t marginals from Normal-Wishart depend only on the ratio Psi/kappa,
-    not on the individual values of Psi and kappa.
+    dim          = 2
+    n_samples    = 500
+    init_seed    = 42
+    sample_seed  = 43
 
-    This test uses fixed random seeds to demonstrate that when the same randomness is used
-    with differently scaled parameters (but same Psi/kappa ratio), the resulting marginal
-    distribution remains identical.
-    """
-    # Test parameters
-    dim = 2
-    num_samples = 500
-    init_seed = 42
-    sample_seed = 43
+    mu  = jnp.array([1.0, -0.5])
+    nu  = dim + 5.0
 
-    # Fixed parameters for the equivalence class
-    mu = jnp.array([1.0, -0.5])
-    nu = dim + 5.0  # Ensure ν > d+1 for well-defined moments
-
-    # Create base precision ratio structure
+    # --------------------------------------------------------------- #
+    # κ Ψ = constant  (call it  S)                                    #
+    # --------------------------------------------------------------- #
     base_key = random.PRNGKey(init_seed)
-    A = random.normal(base_key, (dim, dim))
-    # Matrix that will be kept equal to κ Ψ
-    base_kappa_psi_product = jnp.eye(dim) + 0.1 * (A @ A.T)
+    A        = random.normal(base_key, (dim, dim))
+    S        = jnp.eye(dim) + 0.1 * (A @ A.T)          # constant product
 
-    # List of different parameterizations that should yield the same Student-t
-    param_sets = [
-        1.0,  # Base case (κ=1)
-        2.0,  # Double kappa (κ=2)
-        0.5,  # Half kappa (κ=0.5)
-        5.0,  # Five times kappa (κ=5)
+    kappas = jnp.array([1.0, 2.0, 0.5, 5.0])           # 4 κ values
+    K      = kappas.size
+    psis   = S[None, :, :] / kappas[:, None, None]     # Ψ_i = S / κ_i
+
+    # --------------------------------------------------------------- #
+    # build dists – identical internal seed, different κ,Ψ            #
+    # --------------------------------------------------------------- #
+    dists = [
+        NormalWishartDistribution(dim=dim,
+                                   mu0=mu,
+                                   Psi0=psis[i],
+                                   kappa0=float(kappas[i]),
+                                   nu0=nu,
+                                   seed=init_seed)     # same seed for all
+        for i in range(K)
     ]
 
-    # Initialize distributions with the same seed but different parameterizations
-    nw_distributions = []
-    for kappa in param_sets:
-        # --- NEW: keep  κ Ψ  constant  ( = base_kappa_psi_product ) -------------
-        Psi = base_kappa_psi_product / kappa  # so κ Ψ = constant
+    # --------------------------------------------------------------- #
+    # one *shared* sampling key reused for every κ                    #
+    # --------------------------------------------------------------- #
+    sample_key = random.PRNGKey(sample_seed)
 
-        # Create the distribution with FIXED seed
-        dist = NormalWishartDistribution(
-            dim=dim,
-            mu0=mu,
-            Psi0=Psi,
-            kappa0=kappa,
-            nu0=nu,
-            seed=init_seed,  # Use the SAME seed for each parameterization
-        )
-        nw_distributions.append(dist)
-
-    # Sample from each distribution using the SAME sampling seed
-    z_samples = []
+    z_samples      = []
     lambda_samples = []
 
-    for dist in nw_distributions:
-        z_batch = []
-        lambda_batch = []
+    for dist in dists:
+        # re‑use the *same* key for each κ – gives “matched” randomness
+        z, Λ = dist.sample(n_samples=n_samples, key=sample_key)
+        z_samples.append(z)       # (S,d)
+        lambda_samples.append(Λ)  # (S,d,d)
 
-        # Reset sample seed for each distribution
-        sample_key = random.PRNGKey(sample_seed)
+    z_samples      = jnp.stack(z_samples)       # (K,S,d)
+    lambda_samples = jnp.stack(lambda_samples)  # (K,S,d,d)
 
-        # Generate samples with controlled randomness
-        for _ in range(num_samples):
-            sample_key, subkey = random.split(sample_key)
-            z, Lambda = dist.sample(key=subkey)
-            z_batch.append(
-                z[0]
-            )  # Extract the first element since sample now always returns a batch
-            lambda_batch.append(Lambda[0])  # Extract the first element
+    # --------------------------------------------------------------- #
+    # 1.  Λ scaling check                                             #
+    # --------------------------------------------------------------- #
+    base_Λ   = lambda_samples[0]
+    for i in range(1, K):
+        scale = kappas[0] / kappas[i]
+        rel   = jnp.abs(lambda_samples[i] - base_Λ * scale) / (base_Λ * scale)
+        assert rel.mean() < 0.30, "Λ scaling deviates >30 %"
 
-        z_samples.append(jnp.array(z_batch))
-        lambda_samples.append(jnp.array(lambda_batch))
-
-    # Verify that despite using different kappa values, the marginal distribution is the same
-    print("\nScale Invariance Test with Fixed Seed:")
-
-    # 1. Check Lambda matrices scale proportionally to kappa
-    for i in range(1, len(param_sets)):
-        # Lambda from Wishart(ν, Ψ) should scale with Ψ
-        # Here  Ψ₂ = (κ₁/κ₂)·Ψ₁  ⇒  Λ₂ ≈ (κ₁/κ₂)·Λ₁
-        scale_factor = param_sets[0] / param_sets[i]
-        scaled_lambda = lambda_samples[0] * scale_factor
-
-        # Check that Lambda samples scale approximately with kappa
-        rel_diff = jnp.mean(
-            jnp.abs((lambda_samples[i] - scaled_lambda) / scaled_lambda)
-        )
-        print(
-            f"Lambda scaling check κ={param_sets[i]}/κ={param_sets[0]}: Mean relative difference = {rel_diff:.6f}"
-        )
-
-        # Assert that Lambda samples scale approximately with kappa
-        # (allowing for some randomness, but the trend should be clear)
-        assert rel_diff < 0.3, "Lambda matrices don't scale as expected with kappa"
-
-    # 2. Check that z samples have the same distribution despite different Lambda scales
-    for i in range(len(param_sets)):
-        # Compute sample statistics
-        mean_i = jnp.mean(z_samples[i], axis=0)
-        cov_i = jnp.cov(z_samples[i], rowvar=False)
-
-        print(f"\nDistribution with κ={param_sets[i]} statistics:")
-        print(f"  Mean: {mean_i}")
-        print(f"  Covariance: {cov_i}")
-
-        # For all distributions, means and covariances should be the same
-        # (with sampling variance)
-        if i > 0:
-            # Compare with the base case (i=0)
-            assert jnp.allclose(
-                mean_i, jnp.mean(z_samples[0], axis=0), rtol=0.1, atol=0.1
-            ), f"Mean differs between κ={param_sets[0]} and κ={param_sets[i]}"
-
-            assert jnp.allclose(
-                cov_i, jnp.cov(z_samples[0], rowvar=False), rtol=0.2, atol=0.2
-            ), f"Covariance differs between κ={param_sets[0]} and κ={param_sets[i]}"
-
-    # 3. Visual comparison - plot the first 100 samples from each parameterization
-    plt.figure(figsize=(10, 8))
-    colors = ["blue", "red", "green", "orange"]
+    # --------------------------------------------------------------- #
+    # 2.  z‑marginals identical                                       #
+    # --------------------------------------------------------------- #
+    base_z = z_samples[0]
+    for i in range(1, K):
+        for j in range(n_samples):
+            assert jnp.allclose(z_samples[i][j], base_z[j], rtol=1e-6, atol=1e-6)
+    # --------------------------------------------------------------- #
+    # 3.  quick scatter plot (first 100 points)                       #
+    # --------------------------------------------------------------- #
+    colours = ["blue", "red", "green", "orange"]
     markers = ["o", "x", "+", "s"]
 
-    for i, (kappa, samples) in enumerate(zip(param_sets, z_samples)):
-        plt.scatter(
-            samples[:100, 0],
-            samples[:100, 1],
-            label=f"κ={kappa}",
-            color=colors[i],
-            marker=markers[i],
-            alpha=0.5,
-            s=50,
-        )
+    plt.figure(figsize=(8, 7))
+    for i, (κ, zs) in enumerate(zip(kappas, z_samples)):
+        plt.scatter(zs[:100, 0], zs[:100, 1],
+                    label=f"κ={κ}", c=colours[i], marker=markers[i],
+                    s=40, alpha=0.6)
 
-    plt.title("Fixed-seed samples from different scaled Normal-Wishart distributions")
-    plt.xlabel("Dimension 1")
-    plt.ylabel("Dimension 2")
-    plt.legend()
-    plt.grid(True, alpha=0.3)
+    plt.title("Normal‑Wishart, κΨ constant – fixed‑seed scatter")
+    plt.xlabel("dim 0"); plt.ylabel("dim 1")
+    plt.legend(); plt.grid(alpha=0.3)
+    plt.tight_layout()
     plt.savefig("fixed_seed_samples_comparison.png")
-    print("\nSaved fixed-seed sample comparison to fixed_seed_samples_comparison.png")
-
-    print("\nTest confirms that despite Lambda samples being scaled with κ,")
-    print(
-        "the marginal Student-t distribution properties are invariant to this scaling!"
-    )
-    print(
-        "This verifies that Normal-Wishart marginal depends only on Ψ/κ ratio, not the individual values."
-    )
