@@ -1,3 +1,15 @@
+# Install
+
+```bash
+uv sync
+```
+
+Test the installation:
+
+```bash
+make test
+```
+
 # Bayesian Logistic Regression with Student's t Approximation
 
 This repository implements Bayesian Logistic Regression using Student's t variational approximation and natural gradient variational inference, based on the work of Lin et al.
