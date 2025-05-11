@@ -87,8 +87,8 @@ def test_normal_wishart_student_t_equivalence(dim):
     alpha_global = 0.05
     n_comparisons = (K - 1) * dim          # 3 * d
     alpha_local = alpha_global / n_comparisons  # Bonferroni
-    base = z_samples[0] - mu 
-       # shape (S, dim)
+    base = z_samples[0] - mu
+    # shape (S, dim)
     for i in range(1, K):
         for d in range(dim):
             _, p = stats.ks_2samp(

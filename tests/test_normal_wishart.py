@@ -51,7 +51,7 @@ def test_sufficient_statistics_match_closed_form(dim, samples):
 
     # Monte‑Carlo ---------------------------------------------------------------
     dist = NormalWishartDistribution(dim, mu0=mu, Psi0=Psi, kappa0=kappa, nu0=nu)
-    
+
     # ----- Monte Carlo ---------------------------------------------------
     z_s, Λ_s = dist.sample(n_samples=samples, key=key)  # 1 compile, vectorised
 
