@@ -1,4 +1,10 @@
-# Install
+# Bayesian Logistic Regression
+
+This repository implements Bayesian Logistic Regression using two approaches:
+1. Student's t variational approximation with natural gradient variational inference (based on the work of Lin et al.)
+2. Normal-Wishart approximation (Quotient Bayesian Learning Rule)
+
+## Installation
 
 ```bash
 uv sync
@@ -10,29 +16,9 @@ Test the installation with pytest:
 make test
 ```
 
-# How to run the code
-
-```bash
-python bayesian_logistic_nw.py \
-       --dataset synthetic --epochs 100 --batch_size 10 --beta 5e-5
-```
-
-This will run the Normal-Wishart implementation with the synthetic dataset. Synthetic data has a perfect linear boundary, so it's a good dataset to test be a sanity check, you should get near perfect performance.
-
-
-# Bayesian Logistic Regression with Student's t Approximation
-
-This repository implements Bayesian Logistic Regression using Student's t variational approximation and natural gradient variational inference, based on the work of Lin et al.
-
-## Installation
-
-[Add installation instructions here]
-
 ## Usage
 
-The Bayesian Logistic Regression can be run with different datasets and configurations:
-
-### Basic Usage
+### Student's t Implementation
 
 1. **Default run with synthetic data**:
 ```bash
@@ -42,9 +28,7 @@ python bayesian_logistic.py
 2. **With specific dataset**:
 ```bash
 python bayesian_logistic.py --dataset breast_cancer
-```
-or
-```bash
+# or
 python bayesian_logistic.py --dataset sonar
 ```
 
@@ -59,8 +43,6 @@ python bayesian_logistic.py --dataset breast_cancer --config path/to/config.json
 ```
 
 ### Normal-Wishart Implementation
-
-We also provide an implementation using Normal-Wishart approximation:
 
 1. **Default run with synthetic data**:
 ```bash
@@ -77,7 +59,14 @@ python bayesian_logistic_nw.py --dataset breast_cancer
 python bayesian_logistic_nw.py --dataset sonar --epochs 500 --batch_size 20 --beta 0.0005 --reduction UMAP
 ```
 
-### Command Line Arguments (Both Implementations)
+Quick example with synthetic data (good for sanity checks as it has a perfect linear boundary):
+```bash
+python bayesian_logistic_nw.py --dataset synthetic --epochs 100 --batch_size 10 --beta 5e-5
+```
+
+## Command Line Arguments
+
+Arguments available for both implementations:
 
 - `--dataset`: Choose between "synthetic", "breast_cancer", or "sonar" (default: synthetic)
 - `--config`: Path to a custom config file
@@ -87,15 +76,13 @@ python bayesian_logistic_nw.py --dataset sonar --epochs 500 --batch_size 20 --be
 - `--reduction`: Dimensionality reduction method for visualization ("PCA", "t-SNE", or "UMAP")
 - `--seed`: Random seed for reproducibility (default: 42)
 
-For the Normal-Wishart implementation, additional parameters include:
+Additional parameters for Normal-Wishart implementation:
 - `--kappa0`: Initial kappa value for the Normal-Wishart distribution
 - `--nu0`: Initial nu value for the Normal-Wishart distribution
 
-### Default Configurations
+## Default Configurations
 
-The default configurations for each dataset are:
-
-For Student's t:
+### Student's t Implementation
 ```python
 DEFAULT_CONFIG = {
     "synthetic": {
@@ -122,7 +109,7 @@ DEFAULT_CONFIG = {
 }
 ```
 
-For Normal-Wishart:
+### Normal-Wishart Implementation
 ```python
 DEFAULT_CONFIG = {
     "synthetic": {
@@ -152,9 +139,9 @@ DEFAULT_CONFIG = {
 }
 ```
 
-### Output
+## Output
 
-The results will be saved in a timestamped directory under `results/` with:
+Results are saved in a timestamped directory under `results/` with:
 - Training metrics in `metrics.json`
 - ELBO curve plot
 - Decision boundary plot (for 2D data)
@@ -162,14 +149,14 @@ The results will be saved in a timestamped directory under `results/` with:
 - Correlation matrix plot
 - Log file with training progress
 
-## Best results for each algo
+## Recommended Parameters
 
-Lin's method:
+### Lin's Method
 ```bash
 python bayesian_logistic.py --dataset sonar --beta 0.0009 --batch_size 256
 ```
 
-Normal-Wishart method:
+### Normal-Wishart Method
 ```bash
 python bayesian_logistic_nw.py --dataset sonar --beta 0.0005 --batch_size 20
 ```
