@@ -621,19 +621,14 @@ class NormalWishartDistribution(VariationalDistribution):
         # and degrees of freedom = self.nu - self.dim + 1
         
         # Compute effective degrees of freedom (df)
-        df = self.nu - self.dim + 1
+        df = self.nu - self.dim - 1
         
         # Ensure df is positive (a requirement for a valid t-distribution)
         df = jnp.maximum(df, 1e-6)
         
         # Compute scale matrix
-        scale_matrix = (self.Psi * (self.kappa + 1)) / (self.kappa * df)
-        
-        # Standard deviation is sqrt of the diagonal elements of the scale matrix
-        # For df > 2, the variance of the t-distribution is scale * df / (df - 2)
-        # For df <= 2, the variance is technically infinite, but we'll use a large value
-        variance_factor = jnp.where(df > 2, df / (df - 2), 1e10)
-        std = jnp.sqrt(jnp.diag(scale_matrix) * variance_factor)
+        scale_matrix = jnp.linalg.inv(self.Psi) / (self.kappa * df)
+        std = jnp.sqrt(jnp.diag(scale_matrix))
         
         return self.mu, std
 

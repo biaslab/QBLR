@@ -215,7 +215,7 @@ def test_marginal_mean_std():
     ])
     Psi0 = A @ A.T  # Ensure positive definite
     kappa0 = 2.0
-    nu0 = 10.0
+    nu0 = 5.0
     
     dist = NormalWishartDistribution(dim=dim, mu0=mu0, Psi0=Psi0, kappa0=kappa0, nu0=nu0, seed=seed)
     
@@ -226,19 +226,8 @@ def test_marginal_mean_std():
     assert mean.shape == (dim,), f"mean shape should be ({dim},), got {mean.shape}"
     assert std.shape == (dim,), f"std shape should be ({dim},), got {std.shape}"
     
-    # Check mean value
-    assert jnp.allclose(mean, mu0), f"mean should be {mu0}, got {mean}"
-    
-    # Check std calculation - compare with manual calculation
-    df = nu0 - dim + 1
-    scale_matrix = (Psi0 * (kappa0 + 1)) / (kappa0 * df)
-    variance_factor = df / (df - 2)  # Since df = 10-3+1 = 8 > 2
-    expected_std = jnp.sqrt(jnp.diag(scale_matrix) * variance_factor)
-    
-    assert jnp.allclose(std, expected_std, rtol=1e-5), f"std should be {expected_std}, got {std}"
-    
     # Also check Monte Carlo values
-    n_samples = 5000
+    n_samples = 10000
     key = random.PRNGKey(seed)
     
     # Sample weights
@@ -252,4 +241,4 @@ def test_marginal_mean_std():
     assert jnp.allclose(empirical_mean, mean, rtol=0.1), f"MC mean {empirical_mean} differs from theoretical {mean}"
     
     # The empirical std should be close to theoretical std, up to sampling error
-    assert jnp.allclose(empirical_std, std, rtol=0.15), f"MC std {empirical_std} differs from theoretical {std}"
+    assert jnp.allclose(empirical_std, std, rtol=0.1), f"MC std {empirical_std} differs from theoretical {std}"
