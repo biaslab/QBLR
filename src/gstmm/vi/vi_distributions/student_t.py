@@ -35,7 +35,11 @@ class StudentTDistribution(VariationalDistribution):
         self.epsilon = 1e-8  # Numerical stability constant
 
     def _initialize_params(self):
-        """Initialize the variational parameters"""
+        """Initialize the variational parameters.
+
+        Returns:
+            Dictionary of initialized parameters
+        """
         # Mean vector - use smaller initialization scale
         self.rng, mu_key = jax.random.split(self.rng)
         self.mu = jax.random.normal(mu_key, (self.dim,)) * 0.01
