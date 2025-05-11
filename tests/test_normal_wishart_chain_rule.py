@@ -167,7 +167,7 @@ def test_mc_estimators():
     scale = N / n_samples  # 0.1
 
     # Create variational distribution
-    dist = NormalWishartDistribution(dim=dim, seed=42)
+    dist = NormalWishartDistribution(dim=dim, seed=42, clip_z=1.0e6)
 
     # Linear-Gaussian likelihood: f(z) = z^T A z + b^T z + c
     A = jnp.array([[1.0, 0.5], [0.5, 2.0]])  # Hessian is constant 2A

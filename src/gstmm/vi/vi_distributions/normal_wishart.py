@@ -32,7 +32,7 @@ class NormalWishartDistribution(VariationalDistribution):
     q(μ,Λ) = N(μ|m,(κΛ)^(-1)) * W(Λ|ν,Ψ)
     """
 
-    def __init__(self, dim, mu0=None, Psi0=None, kappa0=0.01, nu0=None, seed=0):
+    def __init__(self, dim, mu0=None, Psi0=None, kappa0=0.01, nu0=None, seed=0, clip_z=15.0):
         """
         Initialize the Normal-Wishart distribution.
 
@@ -54,6 +54,7 @@ class NormalWishartDistribution(VariationalDistribution):
         self.Psi = Psi0 if Psi0 is not None else jnp.eye(dim)
         self.kappa = kappa0
         self.nu = self.nu0
+        self.clip_z = clip_z
 
         # Initialize PRNG key
         self.prng = random.PRNGKey(seed)
@@ -113,7 +114,7 @@ class NormalWishartDistribution(VariationalDistribution):
             )
 
             # Clip parameters to prevent extremely large values
-            z = jnp.clip(z, -15.0, 15.0)
+            z = jnp.clip(z, -self.clip_z, self.clip_z)
 
             return z, Lambda
 
