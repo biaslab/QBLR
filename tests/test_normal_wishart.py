@@ -51,35 +51,22 @@ def test_sufficient_statistics_match_closed_form(dim, samples):
 
     # Monte‑Carlo ---------------------------------------------------------------
     dist = NormalWishartDistribution(dim, mu0=mu, Psi0=Psi, kappa0=kappa, nu0=nu)
-    T_mc = jnp.zeros_like(theta_exp)
+    
+    # ----- Monte Carlo ---------------------------------------------------
+    z_s, Λ_s = dist.sample(n_samples=samples, key=key)  # 1 compile, vectorised
 
-    # Lists to collect individual statistics
-    t1_samples = []
-    t2_samples = []
-    t3_samples = []
-    t4_samples = []
+    t1 = jnp.einsum("sij,sj->si", Λ_s, z_s)           # (S,d)
+    t2 = Λ_s                                           # (S,d,d)
+    t3 = jnp.einsum("si,sij,sj->s", z_s, Λ_s, z_s)     # (S,)
+    t4 = jnp.linalg.slogdet(Λ_s)[1]                    # (S,)
 
-    for _ in range(samples):
-        key, sub = random.split(key)
-        mu_s, Lambda_s = dist.sample(key=sub)  # Now returns (1, dim) and (1, dim, dim)
-
-        # Extract the first sample
-        mu_s = mu_s[0]  # Extract (dim,) from (1, dim)
-        Lambda_s = Lambda_s[0]  # Extract (dim, dim) from (1, dim, dim)
-
-        t1 = Lambda_s @ mu_s
-        t2 = Lambda_s
-        t3 = mu_s @ (Lambda_s @ mu_s)
-        t4 = jnp.linalg.slogdet(Lambda_s)[1]
-
-        t1_samples.append(t1)
-        t2_samples.append(t2)
-        t3_samples.append(t3)
-        t4_samples.append(t4)
-
-        T_mc += jnp.concatenate([t1, t2.reshape(-1), jnp.array([t3, t4])])
-
-    T_mc /= samples
+    T_mc = jnp.concatenate(
+        [
+            t1.mean(0),
+            t2.mean(0).reshape(-1),
+            jnp.stack([t3.mean(), t4.mean()]),
+        ]
+    )
 
     # Split the expectations and MC estimates for better diagnostics
     d = mu.shape[0]
