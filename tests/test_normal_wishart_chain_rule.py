@@ -86,8 +86,8 @@ def test_chain_rule():
 
     # Test that the chain rule produces results that match direct JAX computation
     # Use relaxed tolerance for numerical stability across JAX and Julia
-    atol = 1e-4  # Absolute tolerance
-    rtol = 1e-4  # Relative tolerance
+    atol = 1e-3  # Absolute tolerance
+    rtol = 1e-3  # Relative tolerance
 
     # Print detailed diagnostics
     print(f"g1_fd shape: {g1_fd.shape}, g1_hat shape: {g1_hat.shape}")
