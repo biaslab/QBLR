@@ -7,7 +7,6 @@ from jax import random
 
 from gstmm.vi.vi_distributions.normal_wishart import NormalWishartDistribution
 
-
 def _vertical(l1, l2, l3):
     v1, v2, v3 = l1, -l2, l3
     n = jnp.sqrt(jnp.dot(v1, v1) + jnp.sum(v2 * v2) + v3**2)

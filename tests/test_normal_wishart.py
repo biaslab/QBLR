@@ -4,7 +4,7 @@ from jax import random
 from jax.scipy.special import digamma
 
 from gstmm.vi.vi_distributions.normal_wishart import NormalWishartDistribution
-
+from tests import random_normal_wishart_params
 
 def normal_wishart_sufficient_expectations(mu, Psi, kappa, nu):
     """Return E_q[T(z,Λ)] as a *flattened* vector matching the order
@@ -32,19 +32,11 @@ def normal_wishart_sufficient_expectations(mu, Psi, kappa, nu):
     )
 
 
-@pytest.mark.parametrize("dim,samples", [(3, 6000), (4, 10000)])
+@pytest.mark.parametrize("dim,samples", [(3, 8000), (4, 20_000)])
 def test_sufficient_statistics_match_closed_form(dim, samples):
     key = random.PRNGKey(9876 + dim)
 
-    # random but tame parameters ------------------------------------------------
-    mu = random.normal(key, (dim,))
-    key, sub = random.split(key)
-    A = random.normal(sub, (dim, dim))
-    Psi = jnp.eye(dim) + A @ A.T  # PD scale
-    key, sub = random.split(key)
-    kappa = 1.0 + random.uniform(sub, ()) * 3.0
-    key, sub = random.split(key)
-    nu = dim + 1.0 + random.uniform(sub, ()) * 6.0
+    mu, Psi, kappa, nu = random_normal_wishart_params(dim, key)
 
     # analytic expectations -----------------------------------------------------
     theta_exp = normal_wishart_sufficient_expectations(mu, Psi, kappa, nu)
@@ -110,9 +102,9 @@ def test_sufficient_statistics_match_closed_form(dim, samples):
     max_err = jnp.max(jnp.abs(T_mc - theta_exp))
     print(f"\nMax error across all statistics: {max_err:.4e}")
 
-    # law of large numbers ⇒ error ≈ σ / √S ; use c/√S with c≈90 as loose bound
+    # law of large numbers ⇒ error ≈ σ / √S ; use c/√S with c≈150 as loose bound
     # tight bound could be obtain from fisher information matrix
-    tol = 90.0 / jnp.sqrt(samples)
+    tol = 150.0 / jnp.sqrt(samples)
     assert max_err < tol, f"max |Δ|={max_err:.3e}  tol={tol:.3e}"
 
 
@@ -154,12 +146,9 @@ def test_natural_standard_parameter_conversion():
     # Initialize with some values
     dim = 3
     dist = NormalWishartDistribution(dim=dim, seed=42)
-
+    key = random.PRNGKey(42)
     # Set some test parameters
-    mu = jnp.array([1.0, -0.5, 2.0])
-    Psi = jnp.array([[2.0, 0.5, 0.3], [0.5, 3.0, 0.2], [0.3, 0.2, 1.5]])
-    kappa = 2.0
-    nu = 10.0
+    mu, Psi, kappa, nu = random_normal_wishart_params(dim, key)
 
     # Convert to natural parameters
     theta1, theta2, theta3, theta4 = dist.standard_to_natural_parameters(

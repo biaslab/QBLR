@@ -4,7 +4,7 @@ from jax import random, grad
 from jax.scipy.special import digamma
 
 from gstmm.vi.vi_distributions.normal_wishart import NormalWishartDistribution
-
+from tests import random_normal_wishart_params
 
 def mvdigamma(t, d):
     """Multivariate digamma function."""
@@ -31,18 +31,7 @@ def test_chain_rule():
     key = random.PRNGKey(2025)
     d = 5  # Use smaller dimension for test efficiency
 
-    key, subkey = random.split(key)
-    mu = random.normal(subkey, (d,))
-
-    key, subkey = random.split(key)
-    A = random.normal(subkey, (d, d))
-    Psi = jnp.eye(d) + A @ A.T  # Ensure positive definite
-
-    key, subkey = random.split(key)
-    kappa = 0.5 + random.uniform(subkey)
-
-    key, subkey = random.split(key)
-    nu = d + 1.0 + random.uniform(subkey)
+    mu, Psi, kappa, nu = random_normal_wishart_params(d, key)
 
     # Create a NormalWishartDistribution instance
     nw_dist = NormalWishartDistribution(d, mu0=mu, Psi0=Psi, kappa0=kappa, nu0=nu)
