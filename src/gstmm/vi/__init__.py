@@ -37,7 +37,7 @@ class BayesianModel:
 
     def log_joint(self, params, data):
         """Compute log joint probability: log p(data, params)."""
-        raise NotImplementedError("You should implement log_joint method.")
+        return self.log_likelihood(params, data) + self.log_prior(params)
 
     def log_likelihood(self, params, data):
         """Compute log likelihood: log p(data | params)."""
