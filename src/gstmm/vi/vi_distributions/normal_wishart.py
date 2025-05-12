@@ -958,3 +958,132 @@ def _wishart(key, nu, scale):
 
 def _logdet_and_const(Psi, d):
     return jnp.linalg.slogdet(Psi)[1] + d * jnp.log(2)
+
+
+def get_fisher_information(theta1, theta2, theta3, theta4):
+    """
+    Computes the Fisher information matrix for the Normal-Wishart distribution
+    in the natural parameter space.
+    
+    Parameters
+    ----------
+    theta1 : array-like of shape (dim,)
+        First natural parameter (η1)
+    theta2 : array-like of shape (dim, dim)
+        Second natural parameter (η2)
+    theta3 : float
+        Third natural parameter (η3)
+    theta4 : float
+        Fourth natural parameter (η4)
+        
+    Returns
+    -------
+    array-like of shape (dim^2 + dim + 2, dim^2 + dim + 2)
+        Fisher information matrix
+    """
+    d = theta1.shape[0]
+    
+    # Compute phi = -2*η2 + kronecker(η1, η1')/(2*η3)
+    phi = -2 * theta2 + jnp.outer(theta1, theta1) / (2 * theta3)
+    inv_phi = jnp.linalg.inv(phi)
+    
+    # Get a flattened copy of inv_phi
+    vec_inv_phi = inv_phi.flatten()
+    
+    # Create the kronecker product of inv_phi with itself
+    kron_inv = jnp.kron(inv_phi, inv_phi)
+    
+    # Create kronecker products that match Julia's kron(Eye(d), η1) and kron(η1, Eye(d))
+    # Creates a block diagonal matrix with η1 on the diagonal
+    kron_right = jnp.zeros((d*d, d))
+    for i in range(d):
+        kron_right = kron_right.at[i*d:(i+1)*d, i].set(theta1)
+    kron_right = kron_right / (2 * theta3)
+    
+    # Creates a matrix where each row has η1 repeated with zeros
+    kron_left = jnp.zeros((d*d, d))
+    for i in range(d):
+        for j in range(d):
+            kron_left = kron_left.at[i*d+j, j].set(theta1[i])
+    kron_left = kron_left / (2 * theta3)
+    
+    # Constant term (matches Julia's -(d + 2η4) / 2)
+    constant = -(d + 2 * theta4) / 2
+    
+    # Create kronecker product of η1 with itself (matches Julia's vec(kron(η1, η1')))
+    kron_theta1 = jnp.kron(theta1, theta1)
+    
+    # Initialize Fisher information matrix
+    fi_matrix = jnp.zeros((d**2 + d + 2, d**2 + d + 2))
+    
+    # The sum of the left and right kronecker products
+    kron_sum = kron_left + kron_right
+    
+    # Diagonals
+    
+    # fimatrix[1:d, 1:d] = -constant * ((kroninv * (kronright + kronleft))' * (kronleft + kronright)) + constant * invϕ / η3
+    # First calculate kroninv * (kronright + kronleft)
+    temp1 = kron_inv @ kron_sum  # Shape: (d*d, d)
+    # Then multiply by its transpose to get the quadratic form
+    block_1d_1d = -constant * (temp1.T @ kron_sum) + constant * inv_phi / theta3
+    fi_matrix = fi_matrix.at[:d, :d].set(block_1d_1d)
+    
+    # fimatrix[d+1:d^2+d, d+1:d^2+d] = -4 * constant * kroninv
+    fi_matrix = fi_matrix.at[d:d+d**2, d:d+d**2].set(-4 * constant * kron_inv)
+    
+    # fimatrix[d^2+d+1, d^2+d+1] = constant * vinvϕ' * (kronη1) / η3^3 - (constant / (4 * η3^4)) * (kroninv * kronη1)' * kronη1 + d / (2η3^2)
+    term1 = constant * jnp.dot(vec_inv_phi, kron_theta1) / (theta3**3)
+    term2 = (constant / (4 * theta3**4)) * jnp.dot(kron_inv @ kron_theta1, kron_theta1)
+    term3 = d / (2 * theta3**2)
+    fi_matrix = fi_matrix.at[d+d**2, d+d**2].set(term1 - term2 + term3)
+    
+    # fimatrix[d^2+d+2, d^2+d+2] = mvtrigamma(d, -constant)
+    fi_matrix = fi_matrix.at[d+d**2+1, d+d**2+1].set(mvtrigamma(-constant, d))
+    
+    # Off-diagonals
+    
+    # fimatrix[1:d, d+1:d^2+d] = 2constant * (kroninv * (kronright + kronleft))'
+    block_1d_d1d2d = 2 * constant * temp1.T
+    fi_matrix = fi_matrix.at[:d, d:d+d**2].set(block_1d_d1d2d)
+    
+    # fimatrix[d+1:d^2+d, 1:d] = fimatrix[1:d, d+1:d^2+d]'
+    fi_matrix = fi_matrix.at[d:d+d**2, :d].set(block_1d_d1d2d.T)
+    
+    # fimatrix[1:d, d^2+d+1] = (constant) * ((kroninv * (kronleft + kronright))' * kronη1 / (2 * η3^2) - (kronleft + kronright)' * vinvϕ / η3)
+    term1 = jnp.dot(temp1.T, kron_theta1) / (2 * theta3**2)
+    term2 = jnp.dot(kron_sum.T, vec_inv_phi) / theta3
+    block_1d_d2d1 = constant * (term1 - term2)
+    fi_matrix = fi_matrix.at[:d, d+d**2].set(block_1d_d2d1)
+    
+    # fimatrix[d^2+d+1, 1:d] = fimatrix[1:d, d^2+d+1]'
+    fi_matrix = fi_matrix.at[d+d**2, :d].set(block_1d_d2d1)
+    
+    # fimatrix[1:d, end] = -vinvϕ' * (kronleft + kronright)
+    block_1d_end = -jnp.dot(vec_inv_phi, kron_sum)
+    fi_matrix = fi_matrix.at[:d, -1].set(block_1d_end)
+    
+    # fimatrix[end, 1:d] = fimatrix[1:d, end]'
+    fi_matrix = fi_matrix.at[-1, :d].set(block_1d_end)
+    
+    # fimatrix[d+1:d^2+d, d^2+d+1] = -constant / (η3^2) * kroninv * kronη1
+    block_d1d2d_d2d1 = -constant / (theta3**2) * (kron_inv @ kron_theta1)
+    fi_matrix = fi_matrix.at[d:d+d**2, d+d**2].set(block_d1d2d_d2d1)
+    
+    # fimatrix[d^2+d+1, d+1:d^2+d] = fimatrix[d+1:d^2+d, d^2+d+1]'
+    fi_matrix = fi_matrix.at[d+d**2, d:d+d**2].set(block_d1d2d_d2d1.T)
+    
+    # fimatrix[d+1:d^2+d, d^2+d+2] = 2vinvϕ
+    fi_matrix = fi_matrix.at[d:d+d**2, -1].set(2 * vec_inv_phi)
+    
+    # fimatrix[d^2+d+2, d+1:d^2+d] = fimatrix[d+1:d^2+d, d^2+d+2]'
+    fi_matrix = fi_matrix.at[-1, d:d+d**2].set(2 * vec_inv_phi)
+    
+    # fimatrix[d^2+d+1, d^2+d+2] = vinvϕ' * kronη1 / (2η3^2)
+    block_d2d1_end = jnp.dot(vec_inv_phi, kron_theta1) / (2 * theta3**2)
+    fi_matrix = fi_matrix.at[d+d**2, -1].set(block_d2d1_end)
+    
+    # fimatrix[d^2+d+2, d^2+d+1] = fimatrix[d^2+d+1, d^2+d+2]
+    fi_matrix = fi_matrix.at[-1, d+d**2].set(block_d2d1_end)
+    
+    return fi_matrix
+
