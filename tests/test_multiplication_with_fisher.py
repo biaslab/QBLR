@@ -78,7 +78,7 @@ def test_fast_jvp_vs_full_fisher():
         P     = _row_to_col_perm(d)
         F_col = F_row[P][:, P]
         return F_col @ v_flat
-        
+
     # JVP shortcut
     _theta_fun = lambda flat: natural_flatten_to_expectation_params_nw(flat, d)
 

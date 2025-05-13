@@ -1,9 +1,11 @@
+from functools import partial
+
 import jax
 import jax.numpy as jnp
 import jax.random as jr
 
 from gstmm.vi.base import VariationalInference
-from functools import partial
+
 
 class NaturalGradientVI(VariationalInference):
     """
@@ -84,33 +86,38 @@ class NaturalGradientVI(VariationalInference):
         return elbo, log_joint_mean, log_var_mean
 
     # ---------------------------------------------------------------------
-# 1. Pure JIT‑compiled worker
-# ---------------------------------------------------------------------
-    @partial(jax.jit, static_argnums=0)               # 'self' is treated as static
+    # 1. Pure JIT‑compiled worker
+    # ---------------------------------------------------------------------
+    @partial(jax.jit, static_argnums=0)  # 'self' is treated as static
     def _single_update_step_impl(
         self,
-        params,                                       # (mu, Psi, kappa, nu)
-        key,                                          # PRNGKey
-        data_batch,                                   # (x_batch, y_batch)
-        N,                                            # scalar DeviceArray
-        beta,                                         # scalar DeviceArray
+        params,  # (mu, Psi, kappa, nu)
+        key,  # PRNGKey
+        data_batch,  # (x_batch, y_batch)
+        N,  # scalar DeviceArray
+        beta,  # scalar DeviceArray
     ):
         """One NGVI step – *no* Python side‑effects in here!"""
         mu, Psi, kappa, nu = params
-        
+
         # IMPORTANT: Don't modify self.variational_dist inside jitted code
         # Instead, use the provided params directly
-        
+
         # ------------------------------------------------------------
         # 1. draw S samples  z, Λ  ~  q
         # ------------------------------------------------------------
         key, subkey = jr.split(key)
-        S           = self.n_grad_samples
-        
+        S = self.n_grad_samples
+
         # Use the variational distribution functions directly with params
         # instead of setting them in the object
         z_batch, Λ_batch = self.variational_dist.sample_with_params(
-            mu, Psi, kappa, nu, n_samples=S, key=subkey
+            mu,
+            Psi,
+            kappa,
+            nu,
+            n_samples=S,
+            key=subkey,
         )
         z_batch = jnp.clip(z_batch, -self.clip_z, self.clip_z)
 
@@ -119,9 +126,11 @@ class NaturalGradientVI(VariationalInference):
         # ------------------------------------------------------------
         def _f_with_derivs(z):
             val, g, H = self.model.compute_fn_with_derivatives(
-                z, data_batch, hessian_diag=self.hessian_diag
+                z,
+                data_batch,
+                hessian_diag=self.hessian_diag,
             )
-            H = jnp.diag(H) if H.ndim == 1 else H      # ensure full Hessian
+            H = jnp.diag(H) if H.ndim == 1 else H  # ensure full Hessian
             return val, g, H
 
         f_vals, grad_f, hess_f = jax.vmap(_f_with_derivs)(z_batch)
@@ -131,7 +140,10 @@ class NaturalGradientVI(VariationalInference):
         # 3. natural‑gradient targets
         # ------------------------------------------------------------
         targets = self.variational_dist.compute_update_targets_with_params(
-            mu, Psi, kappa, nu,
+            mu,
+            Psi,
+            kappa,
+            nu,
             f_vals=f_vals,
             grad_f=grad_f,
             hess_f=hess_f,
@@ -146,18 +158,20 @@ class NaturalGradientVI(VariationalInference):
         # Instead of calling natural_gradient_update which mutates state,
         # compute the updated parameters directly
         new_params = self.variational_dist.compute_updated_params(
-            mu, Psi, kappa, nu, targets, beta
+            mu,
+            Psi,
+            kappa,
+            nu,
+            targets,
+            beta,
         )
 
         # Split the key once per outer call
         return (
-            (new_params["mu"],
-            new_params["Psi"],
-            new_params["kappa"],
-            new_params["nu"]),
+            (new_params["mu"], new_params["Psi"], new_params["kappa"], new_params["nu"]),
             key,
         )
-    
+
     def single_update_step(self, data_batch, N, beta):
         """
         Perform one natural‑gradient step and **mutate self in Python space**.
@@ -179,13 +193,13 @@ class NaturalGradientVI(VariationalInference):
             param_tuple,
             self.rng,
             data_batch,
-            jnp.asarray(N),     # make sure scalars are arrays inside jit
+            jnp.asarray(N),  # make sure scalars are arrays inside jit
             jnp.asarray(beta),
         )
 
         # Write them back to the distribution object
         self.variational_dist.set_params(
-            dict(mu=mu_new, Psi=Psi_new, kappa=kappa_new, nu=nu_new)
+            dict(mu=mu_new, Psi=Psi_new, kappa=kappa_new, nu=nu_new),
         )
         return self.variational_dist.get_params()
 

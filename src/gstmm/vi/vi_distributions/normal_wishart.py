@@ -6,6 +6,7 @@ from jax.scipy.special import digamma  # trigamma via jax.scipy.special.polygamm
 from gstmm.vi.base import VariationalDistribution
 from gstmm.vi.vi_distributions.utils import pack, unpack
 
+
 def mvdigamma(t, d):
     """
     Multivariate digamma function.
@@ -236,49 +237,56 @@ class NormalWishartDistribution(VariationalDistribution):
         scale = N / S
 
         # ---- 2. likelihood parts (vectorised, exactly like before) ----
-        g_mu_data   = scale * jnp.mean(grad_f, axis=0)
+        g_mu_data = scale * jnp.mean(grad_f, axis=0)
 
-        S_mats      = jax.vmap(jnp.linalg.inv)(Lambda_batch)
-        trSH        = jnp.einsum('sij,sji->s', S_mats, hess_f)
+        S_mats = jax.vmap(jnp.linalg.inv)(Lambda_batch)
+        trSH = jnp.einsum("sij,sji->s", S_mats, hess_f)
         g_kappa_data = scale * (-0.5 / self.kappa**2) * jnp.mean(trSH)
 
-        Psi_inv     = jnp.linalg.inv(self.Psi)
-        score_Psi   = (
-            0.5 * jnp.einsum('ij,sjk,kl->sil', Psi_inv, Lambda_batch, Psi_inv)
+        Psi_inv = jnp.linalg.inv(self.Psi)
+        score_Psi = (
+            0.5 * jnp.einsum("ij,sjk,kl->sil", Psi_inv, Lambda_batch, Psi_inv)
             - 0.5 * self.nu * Psi_inv
         )
-        g_Psi_data  = scale * jnp.mean(f_vals[:, None, None] * score_Psi, axis=0)
-        g_Psi_data  = 0.5 * (g_Psi_data + g_Psi_data.T)
+        g_Psi_data = scale * jnp.mean(f_vals[:, None, None] * score_Psi, axis=0)
+        g_Psi_data = 0.5 * (g_Psi_data + g_Psi_data.T)
 
-        logdet_L    = jnp.linalg.slogdet(Lambda_batch)[1]
+        logdet_L = jnp.linalg.slogdet(Lambda_batch)[1]
         digamma_sum = jnp.sum(self._digamma_cache)
-        score_nu    = 0.5 * (
-            logdet_L - d * jnp.log(2.) - jnp.linalg.slogdet(self.Psi)[1] - digamma_sum
+        score_nu = 0.5 * (
+            logdet_L - d * jnp.log(2.0) - jnp.linalg.slogdet(self.Psi)[1] - digamma_sum
         )
-        g_nu_data   = scale * jnp.mean(f_vals * score_nu)
+        g_nu_data = scale * jnp.mean(f_vals * score_nu)
 
         # ---- 3. prior terms ------------------------------------------------
         if add_prior:
-            g_mu  = g_mu_data  - self.nu * self.Psi @ self.mu
-            g_kappa = g_kappa_data - 0.5 * d * (self.kappa - 1.) / self.kappa
+            g_mu = g_mu_data - self.nu * self.Psi @ self.mu
+            g_kappa = g_kappa_data - 0.5 * d * (self.kappa - 1.0) / self.kappa
             g_Psi = g_Psi_data + 0.5 * self.nu * (
                 jnp.linalg.inv(self.Psi) - jnp.outer(self.mu, self.mu)
             )
-            trigamma_d = mvtrigamma(self.nu / 2., d)
+            trigamma_d = mvtrigamma(self.nu / 2.0, d)
             g_nu = (
-                g_nu_data + 0.5 * d
+                g_nu_data
+                + 0.5 * d
                 - 0.5 * self.mu @ (self.Psi @ self.mu)
-                - 0.25 * (self.nu - d - 1.) * trigamma_d
+                - 0.25 * (self.nu - d - 1.0) * trigamma_d
             )
         else:
             g_mu, g_kappa, g_Psi, g_nu = g_mu_data, g_kappa_data, g_Psi_data, g_nu_data
 
         # ---- 4. chain‑rule + horizontal projection ------------------------
         gθ1, gθ2, gθ3, gθ4 = self.chain_rule_standard_to_expectation_parameters(
-            g_mu, g_kappa, g_Psi, g_nu
+            g_mu,
+            g_kappa,
+            g_Psi,
+            g_nu,
         )
         gθ1, gθ2, gθ3, gθ4 = self.projection_on_horizontal_space(
-            gθ1, gθ2, gθ3, gθ4
+            gθ1,
+            gθ2,
+            gθ3,
+            gθ4,
         )
         return dict(
             target_theta1=gθ1,
@@ -629,12 +637,12 @@ class NormalWishartDistribution(VariationalDistribution):
     # ------------------------------------------------------------------
     # JAX-compatible pure functions that don't modify state -------------
     # ------------------------------------------------------------------
-    
+
     def sample_with_params(self, mu, Psi, kappa, nu, n_samples=1, key=None):
         """
         Sample from the Normal-Wishart distribution with given parameters.
         Pure function that doesn't access or modify instance state.
-        
+
         Args:
             mu: Mean parameter
             Psi: Scale matrix
@@ -642,7 +650,7 @@ class NormalWishartDistribution(VariationalDistribution):
             nu: Degrees of freedom
             n_samples: Number of samples to generate
             key: PRNG key for sampling
-            
+
         Returns:
             Tuple of (z, Lambda) samples
         """
@@ -660,7 +668,7 @@ class NormalWishartDistribution(VariationalDistribution):
         # Handle n_samples if it's a JAX array
         if isinstance(n_samples, jnp.ndarray):
             n_samples = int(n_samples.item())
-            
+
         # Create local digamma cache for this function call
         digamma_cache = digamma((nu + 1 - jnp.arange(1, self.dim + 1)) / 2)
 
@@ -705,7 +713,7 @@ class NormalWishartDistribution(VariationalDistribution):
         z_samples, Lambda_samples = jax.vmap(single_sample)(keys)
 
         return z_samples, Lambda_samples
-    
+
     def compute_update_targets_with_params(
         self,
         mu,
@@ -722,21 +730,21 @@ class NormalWishartDistribution(VariationalDistribution):
     ):
         """
         Pure version of compute_update_targets that doesn't access or modify instance state.
-        
+
         Args:
             mu: Mean parameter
             Psi: Scale matrix
             kappa: Precision scaling
             nu: Degrees of freedom
             [other args same as compute_update_targets]
-            
+
         Returns:
             Dictionary of target parameter values
         """
         d = self.dim
         S = z_batch.shape[0]
         scale = N / S
-        
+
         # Create local digamma cache for this function call
         digamma_cache = digamma((nu + 1 - jnp.arange(1, d + 1)) / 2)
 
@@ -744,61 +752,74 @@ class NormalWishartDistribution(VariationalDistribution):
         g_mu_data = scale * jnp.mean(grad_f, axis=0)
 
         S_mats = jax.vmap(jnp.linalg.inv)(Lambda_batch)
-        trSH = jnp.einsum('sij,sji->s', S_mats, hess_f)
+        trSH = jnp.einsum("sij,sji->s", S_mats, hess_f)
         g_kappa_data = scale * (-0.5 / kappa**2) * jnp.mean(trSH)
 
         Psi_inv = jnp.linalg.inv(Psi)
         score_Psi = (
-            0.5 * jnp.einsum('ij,sjk,kl->sil', Psi_inv, Lambda_batch, Psi_inv)
-            - 0.5 * nu * Psi_inv
+            0.5 * jnp.einsum("ij,sjk,kl->sil", Psi_inv, Lambda_batch, Psi_inv) - 0.5 * nu * Psi_inv
         )
         g_Psi_data = scale * jnp.mean(f_vals[:, None, None] * score_Psi, axis=0)
         g_Psi_data = 0.5 * (g_Psi_data + g_Psi_data.T)
 
         logdet_L = jnp.linalg.slogdet(Lambda_batch)[1]
         digamma_sum = jnp.sum(digamma_cache)
-        score_nu = 0.5 * (
-            logdet_L - d * jnp.log(2.) - jnp.linalg.slogdet(Psi)[1] - digamma_sum
-        )
+        score_nu = 0.5 * (logdet_L - d * jnp.log(2.0) - jnp.linalg.slogdet(Psi)[1] - digamma_sum)
         g_nu_data = scale * jnp.mean(f_vals * score_nu)
 
         # ---- 3. prior terms ------------------------------------------------
         if add_prior:
             g_mu = g_mu_data - nu * Psi @ mu
-            g_kappa = g_kappa_data - 0.5 * d * (kappa - 1.) / kappa
-            g_Psi = g_Psi_data + 0.5 * nu * (
-                jnp.linalg.inv(Psi) - jnp.outer(mu, mu)
-            )
-            trigamma_d = mvtrigamma(nu / 2., d)
-            g_nu = (
-                g_nu_data + 0.5 * d
-                - 0.5 * mu @ (Psi @ mu)
-                - 0.25 * (nu - d - 1.) * trigamma_d
-            )
+            g_kappa = g_kappa_data - 0.5 * d * (kappa - 1.0) / kappa
+            g_Psi = g_Psi_data + 0.5 * nu * (jnp.linalg.inv(Psi) - jnp.outer(mu, mu))
+            trigamma_d = mvtrigamma(nu / 2.0, d)
+            g_nu = g_nu_data + 0.5 * d - 0.5 * mu @ (Psi @ mu) - 0.25 * (nu - d - 1.0) * trigamma_d
         else:
             g_mu, g_kappa, g_Psi, g_nu = g_mu_data, g_kappa_data, g_Psi_data, g_nu_data
 
         # ---- 4. chain‑rule + horizontal projection ------------------------
         # Use pure versions of these functions
         theta1, theta2, theta3, theta4 = self.standard_to_natural_parameters(mu, Psi, kappa, nu)
-        
+
         gθ1, gθ2, gθ3, gθ4 = self._chain_rule_standard_to_expectation_parameters_pure(
-            g_mu, g_kappa, g_Psi, g_nu, mu, Psi, kappa, nu
+            g_mu,
+            g_kappa,
+            g_Psi,
+            g_nu,
+            mu,
+            Psi,
+            kappa,
+            nu,
         )
-        
+
         gθ1, gθ2, gθ3, gθ4 = self._projection_on_horizontal_space_pure(
-            gθ1, gθ2, gθ3, gθ4, theta1, theta2, theta3, theta4
+            gθ1,
+            gθ2,
+            gθ3,
+            gθ4,
+            theta1,
+            theta2,
+            theta3,
+            theta4,
         )
-        
+
         return dict(
             target_theta1=gθ1,
             target_theta2=gθ2,
             target_theta3=gθ3,
             target_theta4=gθ4,
         )
-        
+
     def _chain_rule_standard_to_expectation_parameters_pure(
-        self, g_mu, g_kappa, g_Psi, g_nu, mu, Psi, kappa, nu
+        self,
+        g_mu,
+        g_kappa,
+        g_Psi,
+        g_nu,
+        mu,
+        Psi,
+        kappa,
+        nu,
     ):
         """Pure version of chain_rule_standard_to_expectation_parameters"""
         d = self.dim
@@ -833,7 +854,7 @@ class NormalWishartDistribution(VariationalDistribution):
         g_theta2 = 0.5 * (g_theta2 + g_theta2.T)
 
         return g_theta1, g_theta2, g_theta3, g_theta4
-        
+
     def _projection_on_horizontal_space_pure(
         self,
         g_theta1,
@@ -871,11 +892,11 @@ class NormalWishartDistribution(VariationalDistribution):
         # keep symmetry
         g2_h = 0.5 * (g2_h + g2_h.T)
         return g1_h, g2_h, g3_h, g4_h
-        
+
     def compute_updated_params(self, mu, Psi, kappa, nu, targets, beta):
         """
         Pure version of natural_gradient_update that doesn't modify state.
-        
+
         Args:
             mu: Mean parameter
             Psi: Scale matrix
@@ -883,13 +904,16 @@ class NormalWishartDistribution(VariationalDistribution):
             nu: Degrees of freedom
             targets: Dictionary containing theta-space gradient targets
             beta: Step size
-            
+
         Returns:
             Dictionary of updated parameters
         """
         # Get current natural parameters
         lambda1, lambda2, lambda3, lambda4 = self.standard_to_natural_parameters(
-            mu, Psi, kappa, nu
+            mu,
+            Psi,
+            kappa,
+            nu,
         )
 
         # Extract gradients
@@ -910,7 +934,10 @@ class NormalWishartDistribution(VariationalDistribution):
 
         # Convert back to standard parameters
         mu_new, Psi_new, kappa_new, nu_new = self.natural_to_standard_parameters(
-            lambda1, lambda2, lambda3, lambda4
+            lambda1,
+            lambda2,
+            lambda3,
+            lambda4,
         )
 
         # Clip parameters for stability
@@ -922,8 +949,9 @@ class NormalWishartDistribution(VariationalDistribution):
             "mu": mu_new,
             "Psi": Psi_new,
             "kappa": kappa_new,
-            "nu": nu_new
+            "nu": nu_new,
         }
+
 
 def natural_flatten_to_expectation_params_nw(lam_flat, d):
     l1, l2, l3, l4 = unpack(lam_flat, d)
@@ -975,7 +1003,7 @@ def get_fisher_information(theta1, theta2, theta3, theta4):
     """
     Computes the Fisher information matrix for the Normal-Wishart distribution
     in the natural parameter space.
-    
+
     Parameters
     ----------
     theta1 : array-like of shape (dim,)
@@ -986,115 +1014,114 @@ def get_fisher_information(theta1, theta2, theta3, theta4):
         Third natural parameter (η3)
     theta4 : float
         Fourth natural parameter (η4)
-        
+
     Returns
     -------
     array-like of shape (dim^2 + dim + 2, dim^2 + dim + 2)
         Fisher information matrix
     """
     d = theta1.shape[0]
-    
+
     # Compute phi = -2*η2 + kronecker(η1, η1')/(2*η3)
     phi = -2 * theta2 + jnp.outer(theta1, theta1) / (2 * theta3)
     inv_phi = jnp.linalg.inv(phi)
-    
+
     # Get a flattened copy of inv_phi
     vec_inv_phi = inv_phi.flatten()
-    
+
     # Create the kronecker product of inv_phi with itself
     kron_inv = jnp.kron(inv_phi, inv_phi)
-    
+
     # Create kronecker products that match Julia's kron(Eye(d), η1) and kron(η1, Eye(d))
     # Creates a block diagonal matrix with η1 on the diagonal
-    kron_right = jnp.zeros((d*d, d))
+    kron_right = jnp.zeros((d * d, d))
     for i in range(d):
-        kron_right = kron_right.at[i*d:(i+1)*d, i].set(theta1)
+        kron_right = kron_right.at[i * d : (i + 1) * d, i].set(theta1)
     kron_right = kron_right / (2 * theta3)
-    
+
     # Creates a matrix where each row has η1 repeated with zeros
-    kron_left = jnp.zeros((d*d, d))
+    kron_left = jnp.zeros((d * d, d))
     for i in range(d):
         for j in range(d):
-            kron_left = kron_left.at[i*d+j, j].set(theta1[i])
+            kron_left = kron_left.at[i * d + j, j].set(theta1[i])
     kron_left = kron_left / (2 * theta3)
-    
+
     # Constant term (matches Julia's -(d + 2η4) / 2)
     constant = -(d + 2 * theta4) / 2
-    
+
     # Create kronecker product of η1 with itself (matches Julia's vec(kron(η1, η1')))
     kron_theta1 = jnp.kron(theta1, theta1)
-    
+
     # Initialize Fisher information matrix
     fi_matrix = jnp.zeros((d**2 + d + 2, d**2 + d + 2))
-    
+
     # The sum of the left and right kronecker products
     kron_sum = kron_left + kron_right
-    
+
     # Diagonals
-    
+
     # fimatrix[1:d, 1:d] = -constant * ((kroninv * (kronright + kronleft))' * (kronleft + kronright)) + constant * invϕ / η3
     # First calculate kroninv * (kronright + kronleft)
     temp1 = kron_inv @ kron_sum  # Shape: (d*d, d)
     # Then multiply by its transpose to get the quadratic form
     block_1d_1d = -constant * (temp1.T @ kron_sum) + constant * inv_phi / theta3
     fi_matrix = fi_matrix.at[:d, :d].set(block_1d_1d)
-    
+
     # fimatrix[d+1:d^2+d, d+1:d^2+d] = -4 * constant * kroninv
-    fi_matrix = fi_matrix.at[d:d+d**2, d:d+d**2].set(-4 * constant * kron_inv)
-    
+    fi_matrix = fi_matrix.at[d : d + d**2, d : d + d**2].set(-4 * constant * kron_inv)
+
     # fimatrix[d^2+d+1, d^2+d+1] = constant * vinvϕ' * (kronη1) / η3^3 - (constant / (4 * η3^4)) * (kroninv * kronη1)' * kronη1 + d / (2η3^2)
     term1 = constant * jnp.dot(vec_inv_phi, kron_theta1) / (theta3**3)
     term2 = (constant / (4 * theta3**4)) * jnp.dot(kron_inv @ kron_theta1, kron_theta1)
     term3 = d / (2 * theta3**2)
-    fi_matrix = fi_matrix.at[d+d**2, d+d**2].set(term1 - term2 + term3)
-    
+    fi_matrix = fi_matrix.at[d + d**2, d + d**2].set(term1 - term2 + term3)
+
     # fimatrix[d^2+d+2, d^2+d+2] = mvtrigamma(d, -constant)
-    fi_matrix = fi_matrix.at[d+d**2+1, d+d**2+1].set(mvtrigamma(-constant, d))
-    
+    fi_matrix = fi_matrix.at[d + d**2 + 1, d + d**2 + 1].set(mvtrigamma(-constant, d))
+
     # Off-diagonals
-    
+
     # fimatrix[1:d, d+1:d^2+d] = 2constant * (kroninv * (kronright + kronleft))'
     block_1d_d1d2d = 2 * constant * temp1.T
-    fi_matrix = fi_matrix.at[:d, d:d+d**2].set(block_1d_d1d2d)
-    
+    fi_matrix = fi_matrix.at[:d, d : d + d**2].set(block_1d_d1d2d)
+
     # fimatrix[d+1:d^2+d, 1:d] = fimatrix[1:d, d+1:d^2+d]'
-    fi_matrix = fi_matrix.at[d:d+d**2, :d].set(block_1d_d1d2d.T)
-    
+    fi_matrix = fi_matrix.at[d : d + d**2, :d].set(block_1d_d1d2d.T)
+
     # fimatrix[1:d, d^2+d+1] = (constant) * ((kroninv * (kronleft + kronright))' * kronη1 / (2 * η3^2) - (kronleft + kronright)' * vinvϕ / η3)
     term1 = jnp.dot(temp1.T, kron_theta1) / (2 * theta3**2)
     term2 = jnp.dot(kron_sum.T, vec_inv_phi) / theta3
     block_1d_d2d1 = constant * (term1 - term2)
-    fi_matrix = fi_matrix.at[:d, d+d**2].set(block_1d_d2d1)
-    
+    fi_matrix = fi_matrix.at[:d, d + d**2].set(block_1d_d2d1)
+
     # fimatrix[d^2+d+1, 1:d] = fimatrix[1:d, d^2+d+1]'
-    fi_matrix = fi_matrix.at[d+d**2, :d].set(block_1d_d2d1)
-    
+    fi_matrix = fi_matrix.at[d + d**2, :d].set(block_1d_d2d1)
+
     # fimatrix[1:d, end] = -vinvϕ' * (kronleft + kronright)
     block_1d_end = -jnp.dot(vec_inv_phi, kron_sum)
     fi_matrix = fi_matrix.at[:d, -1].set(block_1d_end)
-    
+
     # fimatrix[end, 1:d] = fimatrix[1:d, end]'
     fi_matrix = fi_matrix.at[-1, :d].set(block_1d_end)
-    
+
     # fimatrix[d+1:d^2+d, d^2+d+1] = -constant / (η3^2) * kroninv * kronη1
     block_d1d2d_d2d1 = -constant / (theta3**2) * (kron_inv @ kron_theta1)
-    fi_matrix = fi_matrix.at[d:d+d**2, d+d**2].set(block_d1d2d_d2d1)
-    
+    fi_matrix = fi_matrix.at[d : d + d**2, d + d**2].set(block_d1d2d_d2d1)
+
     # fimatrix[d^2+d+1, d+1:d^2+d] = fimatrix[d+1:d^2+d, d^2+d+1]'
-    fi_matrix = fi_matrix.at[d+d**2, d:d+d**2].set(block_d1d2d_d2d1.T)
-    
+    fi_matrix = fi_matrix.at[d + d**2, d : d + d**2].set(block_d1d2d_d2d1.T)
+
     # fimatrix[d+1:d^2+d, d^2+d+2] = 2vinvϕ
-    fi_matrix = fi_matrix.at[d:d+d**2, -1].set(2 * vec_inv_phi)
-    
+    fi_matrix = fi_matrix.at[d : d + d**2, -1].set(2 * vec_inv_phi)
+
     # fimatrix[d^2+d+2, d+1:d^2+d] = fimatrix[d+1:d^2+d, d^2+d+2]'
-    fi_matrix = fi_matrix.at[-1, d:d+d**2].set(2 * vec_inv_phi)
-    
+    fi_matrix = fi_matrix.at[-1, d : d + d**2].set(2 * vec_inv_phi)
+
     # fimatrix[d^2+d+1, d^2+d+2] = vinvϕ' * kronη1 / (2η3^2)
     block_d2d1_end = jnp.dot(vec_inv_phi, kron_theta1) / (2 * theta3**2)
-    fi_matrix = fi_matrix.at[d+d**2, -1].set(block_d2d1_end)
-    
-    # fimatrix[d^2+d+2, d^2+d+1] = fimatrix[d^2+d+1, d^2+d+2]
-    fi_matrix = fi_matrix.at[-1, d+d**2].set(block_d2d1_end)
-    
-    return fi_matrix
+    fi_matrix = fi_matrix.at[d + d**2, -1].set(block_d2d1_end)
 
+    # fimatrix[d^2+d+2, d^2+d+1] = fimatrix[d^2+d+1, d^2+d+2]
+    fi_matrix = fi_matrix.at[-1, d + d**2].set(block_d2d1_end)
+
+    return fi_matrix

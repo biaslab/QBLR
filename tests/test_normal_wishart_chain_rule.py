@@ -174,7 +174,7 @@ def test_mc_estimators():
     #     f(z) ,  ∇f(z) ,  Hf(z)
     f_vals   = jax.vmap(f_fn)(z_batch)          # (S,)
     grad_f   = jax.vmap(f_grad_fn)(z_batch)                  # (S,d)
-    hess_f   = jnp.broadcast_to(2 * A , (n_samples, dim, dim)) 
+    hess_f   = jnp.broadcast_to(2 * A , (n_samples, dim, dim))
 
     # Get MC estimates (likelihood-only)
     targets = dist.compute_update_targets(

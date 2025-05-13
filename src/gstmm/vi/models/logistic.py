@@ -230,14 +230,19 @@ class BayesianLogisticRegression(BayesianModel):
             value: Value to check
             name: Name of the value
         """
-        has_nan  = jnp.isnan(value).any()
-        has_inf  = jnp.isinf(value).any()
-        too_big  = (jnp.abs(value) > 1e6).any()
+        has_nan = jnp.isnan(value).any()
+        has_inf = jnp.isinf(value).any()
+        too_big = (jnp.abs(value) > 1e6).any()
 
         # optional runtime message (printed once the condition is true)
         if self.verbose:
-            jax.debug.print("{}: NaN? {}, Inf? {}, huge? {}",      # ← all positional
-                    name, has_nan, has_inf, too_big)
+            jax.debug.print(
+                "{}: NaN? {}, Inf? {}, huge? {}",  # ← all positional
+                name,
+                has_nan,
+                has_inf,
+                too_big,
+            )
 
         # If something is wrong, replace with a large finite number
         replace = 1e6
@@ -272,6 +277,7 @@ class BayesianLogisticRegression(BayesianModel):
         # Check for NaNs in input data - use JAX-compatible operations
         has_nan_x = jnp.any(jnp.isnan(x))
         has_nan_y = jnp.any(jnp.isnan(y))
+
         # Use jax.lax.cond instead of Python if statement
         def error_path(_):
             # Create NaN outputs with correct shapes to match normal_path
@@ -285,7 +291,7 @@ class BayesianLogisticRegression(BayesianModel):
             else:
                 fn_hessian = jnp.full((d, d), jnp.nan)  # full matrix
             return fn_val, fn_grad, fn_hessian
-            
+
         def normal_path(_):
             # Compute function value using the stable form
             fn_val = -self.neg_log_lik(params, x, y)
@@ -296,7 +302,7 @@ class BayesianLogisticRegression(BayesianModel):
             fn_grad = -fn_grad
             fn_hessian = -fn_hessian
             fn_grad = self.check_numerical_stability(fn_grad, "fn_grad")
-            
+
             # Add a small regularization to Hessian to ensure positive definiteness
             if hessian_diag:
                 # Extract diagonal if requested
@@ -310,12 +316,12 @@ class BayesianLogisticRegression(BayesianModel):
                 fn_hessian = fn_hessian + reg_matrix
                 fn_hessian = self.check_numerical_stability(fn_hessian, "fn_hessian")
                 return fn_val, fn_grad, fn_hessian
-        
+
         return jax.lax.cond(
             jnp.logical_or(has_nan_x, has_nan_y),
             error_path,
             normal_path,
-            None
+            None,
         )
 
     def log_joint(self, params, data):

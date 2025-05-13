@@ -17,6 +17,3 @@ def unpack(flat, d):
     l2 = flat[d : d + d * d].reshape((d, d), order="F")
     l3, l4 = flat[-2:]
     return l1, l2, l3, l4
-
-
-
