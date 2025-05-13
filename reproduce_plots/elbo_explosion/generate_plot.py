@@ -160,8 +160,8 @@ def plot_for_paper(csv_with_projection, csv_without_projection, output_dir="."):
 
 if __name__ == "__main__":
     # Example usage - replace with your actual file paths
-    csv_with_projection = "reproduce_plots/elbo_explosion/data/elbo_data_skip_horizontal.csv" 
-    csv_without_projection = "reproduce_plots/elbo_explosion/data/elbo_horizontal.csv"
+    csv_without_projection = "reproduce_plots/elbo_explosion/data/elbo_data_skip_horizontal.csv" 
+    csv_with_projection = "reproduce_plots/elbo_explosion/data/elbo_horizontal.csv"
     
     # Simple side-by-side plot
     output_path = "reproduce_plots/elbo_explosion/plots/elbo_comparison"
