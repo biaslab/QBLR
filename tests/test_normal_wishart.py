@@ -1,4 +1,5 @@
 import pytest
+import jax
 import jax.numpy as jnp
 from jax import random
 from jax.scipy.special import digamma
@@ -253,3 +254,262 @@ def test_marginal_mean_std():
     assert jnp.allclose(
         empirical_std, std, rtol=0.1
     ), f"MC std {empirical_std} differs from theoretical {std}"
+
+@pytest.fixture
+def nw_dist():
+    """Create a NormalWishartDistribution instance for testing."""
+    dim = 3
+    seed = 0
+    return NormalWishartDistribution(dim=dim, seed=seed)
+
+
+@pytest.fixture
+def test_params():
+    """Create test parameters for normal-wishart distribution."""
+    dim = 3
+    mu = jnp.array([0.5, -0.3, 0.1])
+    Psi = jnp.array([[2.0, 0.3, -0.1], [0.3, 1.5, 0.2], [-0.1, 0.2, 1.0]])
+    Psi = 0.5 * (Psi + Psi.T)  # Ensure symmetry
+    kappa = 1.5
+    nu = 5.0
+    return mu, Psi, kappa, nu
+
+
+@pytest.fixture
+def test_targets():
+    """Create test target values for updates."""
+    dim = 3
+    target_theta1 = jnp.array([0.1, -0.2, 0.3])
+    target_theta2 = jnp.array([[0.5, 0.1, -0.1], [0.1, 0.4, 0.05], [-0.1, 0.05, 0.3]])
+    target_theta2 = 0.5 * (target_theta2 + target_theta2.T)  # Ensure symmetry
+    target_theta3 = 0.2
+    target_theta4 = -0.1
+    
+    return {
+        "target_theta1": target_theta1,
+        "target_theta2": target_theta2,
+        "target_theta3": target_theta3,
+        "target_theta4": target_theta4,
+    }
+
+
+@pytest.fixture
+def test_gradients():
+    """Create test gradient values for updates."""
+    dim = 3
+    g_mu = jnp.array([0.2, -0.1, 0.3])
+    g_kappa = 0.1
+    g_Psi = jnp.array([[0.3, 0.05, -0.1], [0.05, 0.2, 0.0], [-0.1, 0.0, 0.25]])
+    g_Psi = 0.5 * (g_Psi + g_Psi.T)  # Ensure symmetry
+    g_nu = -0.2
+    
+    return g_mu, g_kappa, g_Psi, g_nu
+
+
+@pytest.fixture
+def test_data():
+    """Create test data for update targets computation."""
+    dim = 3
+    n_samples = 5
+    key = random.PRNGKey(0)
+    
+    # Generate random test data
+    keys = random.split(key, 4)
+    f_vals = random.normal(keys[0], (n_samples,))
+    grad_f = random.normal(keys[1], (n_samples, dim))
+    hess_f = random.normal(keys[2], (n_samples, dim, dim))
+    # Make hessians symmetric
+    hess_f = 0.5 * (hess_f + jnp.transpose(hess_f, (0, 2, 1)))
+    
+    # Generate random samples
+    z_batch = random.normal(keys[3], (n_samples, dim))
+    
+    # Generate random positive definite matrices for Lambda
+    Lambda_keys = random.split(keys[3], n_samples)
+    Lambda_batch = jnp.stack([
+        jnp.eye(dim) + 0.1 * random.normal(k, (dim, dim)) @ random.normal(k, (dim, dim)).T
+        for k in Lambda_keys
+    ])
+    
+    N = 100  # Total dataset size for scaling
+    
+    return f_vals, grad_f, hess_f, N, z_batch, Lambda_batch
+
+
+def test_natural_to_standard_parameters(nw_dist, test_params):
+    """Test that natural_to_standard_parameters is consistent."""
+    mu, Psi, kappa, nu = test_params
+    
+    # First convert to natural parameters
+    theta1, theta2, theta3, theta4 = nw_dist.standard_to_natural_parameters(mu, Psi, kappa, nu)
+    
+    # Then convert back
+    mu_back, Psi_back, kappa_back, nu_back = nw_dist.natural_to_standard_parameters(
+        theta1, theta2, theta3, theta4
+    )
+    
+    # Verify the results match the original parameters
+    assert jnp.allclose(mu, mu_back, rtol=1e-4)
+    assert jnp.allclose(Psi, Psi_back, rtol=1e-4)
+    assert jnp.allclose(kappa, kappa_back, rtol=1e-4)
+    assert jnp.allclose(nu, nu_back, rtol=1e-4)
+
+
+def test_chain_rule_methods(nw_dist, test_params, test_gradients):
+    """Test that pure and non-pure chain rule methods produce the same results."""
+    mu, Psi, kappa, nu = test_params
+    g_mu, g_kappa, g_Psi, g_nu = test_gradients
+    
+    # Set the distribution parameters
+    nw_dist.mu = mu
+    nw_dist.Psi = Psi
+    nw_dist.kappa = kappa
+    nw_dist.nu = nu
+    
+    # Call the non-pure method
+    gθ1_np, gθ2_np, gθ3_np, gθ4_np = nw_dist.chain_rule_standard_to_expectation_parameters(
+        g_mu, g_kappa, g_Psi, g_nu
+    )
+    
+    # Call the pure method
+    gθ1_p, gθ2_p, gθ3_p, gθ4_p = nw_dist._chain_rule_standard_to_expectation_parameters_pure(
+        g_mu, g_kappa, g_Psi, g_nu, mu, Psi, kappa, nu
+    )
+    
+    # Verify results match
+    assert jnp.allclose(gθ1_np, gθ1_p, rtol=1e-4)
+    assert jnp.allclose(gθ2_np, gθ2_p, rtol=1e-4)
+    assert jnp.allclose(gθ3_np, gθ3_p, rtol=1e-4)
+    assert jnp.allclose(gθ4_np, gθ4_p, rtol=1e-4)
+
+
+def test_projection_methods(nw_dist, test_params, test_gradients):
+    """Test that pure and non-pure projection methods produce the same results."""
+    mu, Psi, kappa, nu = test_params
+    g_mu, g_kappa, g_Psi, g_nu = test_gradients
+    
+    # Set the distribution parameters
+    nw_dist.mu = mu
+    nw_dist.Psi = Psi
+    nw_dist.kappa = kappa
+    nw_dist.nu = nu
+    
+    # First get the gradients in theta space using chain rule
+    gθ1, gθ2, gθ3, gθ4 = nw_dist.chain_rule_standard_to_expectation_parameters(
+        g_mu, g_kappa, g_Psi, g_nu
+    )
+    
+    # Get natural parameters
+    lam1, lam2, lam3, lam4 = nw_dist.standard_to_natural_parameters(mu, Psi, kappa, nu)
+    
+    # Call the non-pure method
+    g1_h_np, g2_h_np, g3_h_np, g4_h_np = nw_dist.projection_on_horizontal_space(
+        gθ1, gθ2, gθ3, gθ4
+    )
+    
+    # Call the pure method
+    g1_h_p, g2_h_p, g3_h_p, g4_h_p = nw_dist._projection_on_horizontal_space_pure(
+        gθ1, gθ2, gθ3, gθ4, lam1, lam2, lam3, lam4
+    )
+    
+    # Verify results match
+    assert jnp.allclose(g1_h_np, g1_h_p, rtol=1e-4)
+    assert jnp.allclose(g2_h_np, g2_h_p, rtol=1e-4)
+    assert jnp.allclose(g3_h_np, g3_h_p, rtol=1e-4)
+    assert jnp.allclose(g4_h_np, g4_h_p, rtol=1e-4)
+
+
+def test_update_methods(nw_dist, test_params, test_targets):
+    """Test that pure and non-pure update methods produce the same results."""
+    mu, Psi, kappa, nu = test_params
+    targets = test_targets
+    beta = 0.1  # Step size
+    
+    # Set the distribution parameters
+    nw_dist.mu = mu.copy()
+    nw_dist.Psi = Psi.copy()
+    nw_dist.kappa = kappa
+    nw_dist.nu = nu
+    
+    # Call the non-pure method (this updates the distribution's state)
+    params_updated = nw_dist.natural_gradient_update(targets, beta)
+    
+    # Store the updated parameters
+    mu_np = nw_dist.mu
+    Psi_np = nw_dist.Psi
+    kappa_np = nw_dist.kappa
+    nu_np = nw_dist.nu
+    
+    # Reset the distribution parameters
+    nw_dist.mu = mu.copy()
+    nw_dist.Psi = Psi.copy()
+    nw_dist.kappa = kappa
+    nw_dist.nu = nu
+    
+    # Call the pure method
+    params_p = nw_dist.compute_updated_params(mu, Psi, kappa, nu, targets, beta)
+    mu_p = params_p["mu"]
+    Psi_p = params_p["Psi"]
+    kappa_p = params_p["kappa"]
+    nu_p = params_p["nu"]
+    
+    # Verify results match
+    assert jnp.allclose(mu_np, mu_p, rtol=1e-4)
+    assert jnp.allclose(Psi_np, Psi_p, rtol=1e-4)
+    assert jnp.allclose(kappa_np, kappa_p, rtol=1e-4)
+    assert jnp.allclose(nu_np, nu_p, rtol=1e-4)
+
+
+def test_compute_update_targets(nw_dist, test_params, test_data):
+    """Test that pure and non-pure compute_update_targets methods produce the same results."""
+    mu, Psi, kappa, nu = test_params
+    f_vals, grad_f, hess_f, N, z_batch, Lambda_batch = test_data
+    
+    # Set the distribution parameters
+    nw_dist.mu = mu
+    nw_dist.Psi = Psi
+    nw_dist.kappa = kappa
+    nw_dist.nu = nu
+    
+    # Update the digamma cache
+    nw_dist._digamma_cache = jax.scipy.special.digamma(
+        (nw_dist.nu + 1 - jnp.arange(1, nw_dist.dim + 1)) / 2
+    )
+    
+    # Call the non-pure method
+    targets_np = nw_dist.compute_update_targets(
+        f_vals, grad_f, hess_f, N, z_batch, Lambda_batch
+    )
+    
+    # Call the pure method
+    targets_p = nw_dist.compute_update_targets_with_params(
+        mu, Psi, kappa, nu, f_vals, grad_f, hess_f, N, z_batch, Lambda_batch
+    )
+    
+    # Verify results match
+    for key in targets_np:
+        assert jnp.allclose(targets_np[key], targets_p[key], rtol=1e-4), f"Mismatch in {key}"
+
+
+def test_sample_methods(nw_dist, test_params):
+    """Test that pure and non-pure sample methods produce consistent results."""
+    mu, Psi, kappa, nu = test_params
+    n_samples = 3
+    key = random.PRNGKey(42)
+    
+    # Set the distribution parameters
+    nw_dist.mu = mu
+    nw_dist.Psi = Psi
+    nw_dist.kappa = kappa
+    nw_dist.nu = nu
+    
+    # Call the non-pure method
+    z_np, Lambda_np = nw_dist.sample(n_samples=n_samples, key=key)
+    
+    # Call the pure method
+    z_p, Lambda_p = nw_dist.sample_with_params(mu, Psi, kappa, nu, n_samples=n_samples, key=key)
+    
+    # Since sampling is stochastic but should use the same random seed,
+    # the results should be identical
+    assert jnp.array_equal(z_np, z_p)
+    assert jnp.array_equal(Lambda_np, Lambda_p)
