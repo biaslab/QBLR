@@ -2,6 +2,17 @@
 
 This directory contains scripts for generating high-resolution, publication-quality plots comparing ELBO convergence with and without horizontal space projection.
 
+## DATA
+
+The data for the plots is stored in the `data` directory.
+
+It can be recreated by running the `bayesian_logistic_nw.py` script with the `skip_horizontal` and `horizontal` flags.
+
+```bash
+python bayesian_logistic_nw.py --dataset breast_cancer --epochs 8000 --batch_size 50 --beta 1.5e-4
+python bayesian_logistic_nw.py --dataset breast_cancer --epochs 8000 --batch_size 50 --beta 1.5e-4 --skip_horizontal_space_projection           
+```
+
 ## Files
 
 - `generate_plot.py`: Creates basic side-by-side plots from CSV data
