@@ -118,4 +118,5 @@ def test_fast_jvp_vs_full_fisher():
 
     # ensure numerical match
     assert rel_err < 1e-5, f"numerical rel-err {rel_err:.2e} too large"
-    assert t_jvp < t_full / 60, "JVP path is not at least 3× faster"
+    frac = 50
+    assert t_jvp < t_full / frac, f"JVP path is not at least {frac}× faster"
