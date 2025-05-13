@@ -83,7 +83,7 @@ class NaturalGradientVI(VariationalInference):
         log_var_mean = jnp.mean(log_var)
         elbo = log_joint_mean - log_var_mean
 
-        return elbo, log_joint_mean, log_var_mean
+        return -elbo, log_joint_mean, log_var_mean
 
     # ---------------------------------------------------------------------
     # 1. Pure JIT‑compiled worker

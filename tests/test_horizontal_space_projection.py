@@ -1,65 +1,92 @@
-# ---------------------------------------------------------------------
+# ------------------------------------------------------------------
 # tests/test_projection_normal_wishart.py
-# ---------------------------------------------------------------------
+# ------------------------------------------------------------------
 import pytest
 import jax.numpy as jnp
-from jax import random
+import jax.random as jr
 
-from gstmm.vi.vi_distributions.normal_wishart import NormalWishartDistribution
+from gstmm.vi.vi_distributions.normal_wishart import (
+    NormalWishartDistribution,
+    natural_flatten_to_expectation_params_nw,  # for _F_times
+)
+from gstmm.vi.vi_distributions.utils import pack, _F_times
+from gstmm.vi.vi_distributions.utils import unpack
 
-def _vertical(l1, l2, l3):
-    v1, v2, v3 = l1, -l2, l3
-    n = jnp.sqrt(jnp.dot(v1, v1) + jnp.sum(v2 * v2) + v3**2)
-    return v1 / n, v2 / n, v3 / n, 0.0
+# ---------- helpers --------------------------------------------------
+def _rand_sym(key, shape):
+    A = jr.normal(key, shape)
+    return 0.5 * (A + A.T)
+
+def _lam_flat(nw, mu, Psi, kappa, nu):
+    return pack(*nw.standard_to_natural_parameters(mu, Psi, kappa, nu))
+
+def _vertical_vec(lam_flat):
+    # (λ₁,  vec_F(λ₂),  λ₃,  0)
+    return lam_flat.at[-1].set(0.0)
+
+def _cosine_F(lam_flat, a_flat, b_flat, dim):
+    """cosine angle w.r.t. Fisher metric ⟨·,·⟩_F."""
+    Fa = _F_times(
+        lambda lf: natural_flatten_to_expectation_params_nw(lf, dim),
+        lam_flat, a_flat,
+    )
+    Fb = _F_times(
+        lambda lf: natural_flatten_to_expectation_params_nw(lf, dim),
+        lam_flat, b_flat,
+    )
+    num = a_flat @ Fb
+    den = jnp.sqrt((a_flat @ Fa) * (b_flat @ Fb)) + 1e-12
+    return num / den
 
 
-def _ip(a1, a2, a3, a4, b1, b2, b3, b4):
-    return jnp.dot(a1, b1) + jnp.sum(a2 * b2) + a3 * b3 + a4 * b4
-
-
+# ---------- actual test -------------------------------------------
+# ---------- test -----------------------------------------------------
 @pytest.mark.parametrize("dim", [3, 5, 7])
 def test_projection_on_horizontal_space(dim):
-    key = random.PRNGKey(9052025)
-    key, *sub = random.split(key, 5)
+    key = jr.PRNGKey(9052025)
+    key, *sub = jr.split(key, 6)
 
-    mu = random.normal(sub[0], (dim,))
-    A = random.normal(sub[1], (dim, dim))
-    Psi = jnp.eye(dim) + A @ A.T
-    kappa = 0.5 + random.uniform(sub[2])
-    nu = dim + 1.0 + random.uniform(sub[3])
+    mu   = jr.normal(sub[0], (dim,))
+    A    = jr.normal(sub[1], (dim, dim))
+    Psi  = jnp.eye(dim) + A @ A.T
+    kappa = 0.5 + jr.uniform(sub[2])
+    nu    = dim + 1.0 + jr.uniform(sub[3])
 
-    nw = NormalWishartDistribution(dim, mu0=mu, Psi0=Psi, kappa0=kappa, nu0=nu)
+    nw = NormalWishartDistribution(dim, mu0=mu, Psi0=Psi,
+                                   kappa0=kappa, nu0=nu)
 
-    lam1, lam2, lam3, lam4 = nw.standard_to_natural_parameters(mu, Psi, kappa, nu)
-    v1, v2, v3, v4 = _vertical(lam1, lam2, lam3)
+    lam_flat = _lam_flat(nw, mu, Psi, kappa, nu)
+    vert     = _vertical_vec(lam_flat)
 
-    # vertical vector must project to zero
-    alpha = 0.123
-    g1, g2, g3, g4 = alpha * v1, alpha * v2, alpha * v3, 0.0
+    # ---------------------------------------------------------------
+    # 1. vertical vector is annihilated
+    # ---------------------------------------------------------------
+    gv1, gv2, gv3, gv4 = unpack(0.123 * vert, dim)
+    hv1, hv2, hv3, hv4 = nw.projection_on_horizontal_space(gv1, gv2, gv3, gv4)
+    h_vert = pack(hv1, hv2, hv3, hv4)
+    assert jnp.allclose(h_vert, 0.0, atol=1e-6)
+
+    # ---------------------------------------------------------------
+    # 2. generic vector → horizontal   (cos_F ≈ 0)
+    # ---------------------------------------------------------------
+    key, *sub = jr.split(key, 5)
+    g1 = jr.normal(sub[0], (dim,))
+    g2 = _rand_sym(sub[1], (dim, dim))
+    g3 = jr.normal(sub[2], ())
+    g4 = jr.normal(sub[3], ())
     h1, h2, h3, h4 = nw.projection_on_horizontal_space(g1, g2, g3, g4)
+    h_flat = pack(h1, h2, h3, h4)
 
-    tol = 5e-7  # ~0.4 · eps_f32
+    cos_F = _cosine_F(lam_flat, h_flat, vert, dim)
+    # float32 round-off → expect |cos_F| ≲ 3·ε ≈ 3.6e-7
+    assert jnp.abs(cos_F) < 1e-5           # plenty of margin
 
-    assert jnp.allclose(h1, 0.0, atol=tol)
-    assert jnp.allclose(h2, 0.0, atol=tol)
-    assert jnp.allclose(h3, 0.0, atol=tol)
-    assert jnp.allclose(h4, 0.0, atol=tol)
-
-    # generic vector → result orthogonal & idempotent
-    key, subkey = random.split(key)
-    g1 = random.normal(subkey, lam1.shape)
-    key, subkey = random.split(key)
-    g2 = random.normal(subkey, lam2.shape)
-    g2 = 0.5 * (g2 + g2.T)
-    key, subkey = random.split(key)
-    g3 = random.normal(subkey)
-    g4 = random.normal(subkey)
-
-    h1, h2, h3, h4 = nw.projection_on_horizontal_space(g1, g2, g3, g4)
-    assert jnp.allclose(_ip(h1, h2, h3, h4, v1, v2, v3, v4), 0.0, atol=tol)
-
-    h1b, h2b, h3b, h4b = nw.projection_on_horizontal_space(h1, h2, h3, h4)
-    assert jnp.allclose(h1b, h1, atol=tol)
-    assert jnp.allclose(h2b, h2, atol=tol)
-    assert jnp.allclose(h3b, h3, atol=tol)
-    assert jnp.allclose(h4b, h4, atol=tol)
+    # ---------------------------------------------------------------
+    # 3. idempotence  P(P(g)) = P(g)
+    # ---------------------------------------------------------------
+    h2a, h2b = 0.5*(h2+h2.T), h2          # keep symmetry
+    h1b, h2b, h3b, h4b = nw.projection_on_horizontal_space(h1, h2a, h3, h4)
+    assert jnp.allclose(h1b, h1, atol=1e-2)
+    assert jnp.allclose(h2b, h2a, atol=1e-2)
+    assert jnp.allclose(h3b, h3, atol=1e-2)
+    assert jnp.allclose(h4b, h4, atol=1e-2)

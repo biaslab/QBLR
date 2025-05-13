@@ -5,7 +5,7 @@ from jax.scipy.special import digamma  # trigamma via jax.scipy.special.polygamm
 
 from gstmm.vi.base import VariationalDistribution
 from gstmm.vi.vi_distributions.utils import pack, unpack
-
+from gstmm.vi.vi_distributions.utils import _F_times
 
 def mvdigamma(t, d):
     """
@@ -295,52 +295,70 @@ class NormalWishartDistribution(VariationalDistribution):
             target_theta4=gθ4,
         )
 
-    def projection_on_horizontal_space(
-        self,
-        g_theta1: jnp.ndarray,
-        g_theta2: jnp.ndarray,
-        g_theta3: float,
-        g_theta4: float,
-        *,
-        eps: float = 1e-12,
-    ):
+    # -------------------------------------------------------------------
+    # (1) one-dimensional vertical basis  k(λ)
+    # -------------------------------------------------------------------
+    def _vertical_vec(self, lam_flat):
         """
-        Orthogonally project the natural gradient (gθ₁ … gθ₄) onto the
-        horizontal sub‑space.  All inner products are accumulated in
-        float64 to avoid float32 round‑off.
+        Vector in ker Dπ:  (λ₁, vec_F(λ₂), λ₃, 0).
         """
-        # λ‑coordinates at the current point
-        lam1, lam2, lam3, _ = self.standard_to_natural_parameters(
-            self.mu,
-            self.Psi,
-            self.kappa,
-            self.nu,
+        d = self.dim
+        idx1, idx2 = d, d + d * d
+        return lam_flat.at[-1].set(0.0)   # overwrite only λ₄
+
+    # -------------------------------------------------------------------
+    # (2) fast Fisher·v  (already available as _F_times)
+    # -------------------------------------------------------------------
+    @staticmethod
+    def _fisher_times(lam_flat, v_flat, dim):
+        """
+        Wrapper so we can call inside methods that don't import utils.
+        
+        Args:
+            lam_flat: Flattened natural parameters
+            v_flat: Flattened direction vector
+            dim: Dimension of the space (must be provided as a static int)
+        """
+        # Ensure both arrays have the same dtype
+        dtype = lam_flat.dtype
+        v_flat = v_flat.astype(dtype)
+        
+        return _F_times(
+            lambda lf: natural_flatten_to_expectation_params_nw(lf, dim),
+            lam_flat,
+            v_flat,
         )
 
-        # promote to f64 just for the scalar contractions
-        lam1_f64 = lam1.astype(jnp.float64)
-        lam2_f64 = lam2.astype(jnp.float64)
-        lam3_f64 = jnp.asarray(lam3, dtype=jnp.float64)
+    # -------------------------------------------------------------------
+    # (3) new projection in Fisher metric
+    # -------------------------------------------------------------------
+    def projection_on_horizontal_space(
+        self, g1, g2, g3, g4, *, eps=1e-12
+    ):
+        """
+        Fisher–Rao orthogonal projection of the natural gradient
+        (g₁ … g₄) onto the horizontal space.
+        """
+        # ------------- pack λ and g into flat vectors ------------------
+        lam_flat = pack(*self.standard_to_natural_parameters(
+            self.mu, self.Psi, self.kappa, self.nu
+        )).astype(jnp.float32)
 
-        g1_f64 = g_theta1.astype(jnp.float64)
-        g2_f64 = g_theta2.astype(jnp.float64)
-        g3_f64 = jnp.asarray(g_theta3, dtype=jnp.float64)
+        g_flat   = pack(g1, g2, g3, g4).astype(jnp.float32)  # Ensure same dtype as lam_flat
 
-        num = jnp.dot(g1_f64, lam1_f64) - jnp.sum(g2_f64 * lam2_f64) + g3_f64 * lam3_f64
-        den = jnp.dot(lam1_f64, lam1_f64) + jnp.sum(lam2_f64 * lam2_f64) + lam3_f64**2 + eps
-        c = num / den  # float64 scalar
+        # ------------- vertical direction & Fisher dot-products --------
+        k        = self._vertical_vec(lam_flat)
+        Fk       = self._fisher_times(lam_flat, k, self.dim)
+        Fg       = self._fisher_times(lam_flat, g_flat, self.dim)
 
-        # back to original dtype
-        c = jnp.asarray(c, dtype=jnp.float32)
+        alpha    = (k @ Fg) / (k @ Fk + eps)         # scalar
 
-        g1_h = g_theta1 - c * lam1
-        g2_h = g_theta2 + c * lam2  # sign because v₂ = −λ₂
-        g3_h = g_theta3 - c * lam3
-        g4_h = g_theta4  # already horizontal
+        g_horiz  = g_flat - alpha * k                # remove vertical part
 
-        # keep symmetry
-        g2_h = 0.5 * (g2_h + g2_h.T)
-        return g1_h, g2_h, g3_h, g4_h
+        # ------------- unpack and keep symmetry ------------------------
+        gh1, gh2, gh3, gh4 = unpack(g_horiz, self.dim)
+        gh2 = 0.5 * (gh2 + gh2.T)
+        return gh1, gh2, gh3, gh4
 
     def chain_rule_standard_to_expectation_parameters(self, g_mu, g_kappa, g_Psi, g_nu):
         """Chain rule from standard parameters to expectation parameters.
@@ -868,30 +886,23 @@ class NormalWishartDistribution(VariationalDistribution):
         eps=1e-12,
     ):
         """Pure version of projection_on_horizontal_space"""
-        # promote to f64 just for the scalar contractions
-        lam1_f64 = lam1.astype(jnp.float64)
-        lam2_f64 = lam2.astype(jnp.float64)
-        lam3_f64 = jnp.asarray(lam3, dtype=jnp.float64)
+        # ------------- pack λ and g into flat vectors ------------------
+        lam_flat = pack(lam1, lam2, lam3, lam4).astype(jnp.float32)
+        g_flat   = pack(g_theta1, g_theta2, g_theta3, g_theta4).astype(jnp.float32)
 
-        g1_f64 = g_theta1.astype(jnp.float64)
-        g2_f64 = g_theta2.astype(jnp.float64)
-        g3_f64 = jnp.asarray(g_theta3, dtype=jnp.float64)
+        # ------------- vertical direction & Fisher dot-products --------
+        k        = self._vertical_vec(lam_flat)
+        Fk       = self._fisher_times(lam_flat, k, self.dim)
+        Fg       = self._fisher_times(lam_flat, g_flat, self.dim)
 
-        num = jnp.dot(g1_f64, lam1_f64) - jnp.sum(g2_f64 * lam2_f64) + g3_f64 * lam3_f64
-        den = jnp.dot(lam1_f64, lam1_f64) + jnp.sum(lam2_f64 * lam2_f64) + lam3_f64**2 + eps
-        c = num / den  # float64 scalar
+        alpha    = (k @ Fg) / (k @ Fk + eps)         # scalar
 
-        # back to original dtype
-        c = jnp.asarray(c, dtype=jnp.float32)
+        g_horiz  = g_flat - alpha * k                # remove vertical part
 
-        g1_h = g_theta1 - c * lam1
-        g2_h = g_theta2 + c * lam2  # sign because v₂ = −λ₂
-        g3_h = g_theta3 - c * lam3
-        g4_h = g_theta4  # already horizontal
-
-        # keep symmetry
-        g2_h = 0.5 * (g2_h + g2_h.T)
-        return g1_h, g2_h, g3_h, g4_h
+        # ------------- unpack and keep symmetry ------------------------
+        gh1, gh2, gh3, gh4 = unpack(g_horiz, self.dim)
+        gh2 = 0.5 * (gh2 + gh2.T)
+        return gh1, gh2, gh3, gh4
 
     def compute_updated_params(self, mu, Psi, kappa, nu, targets, beta):
         """
@@ -954,6 +965,16 @@ class NormalWishartDistribution(VariationalDistribution):
 
 
 def natural_flatten_to_expectation_params_nw(lam_flat, d):
+    """
+    Convert flattened natural parameters to expectation parameters.
+    
+    Args:
+        lam_flat: Flattened natural parameters
+        d: Dimension (provided as a static integer)
+    
+    Returns:
+        Flattened expectation parameters
+    """
     l1, l2, l3, l4 = unpack(lam_flat, d)
     mu = -(0.5) * l1 / l3
     Psi = jnp.linalg.inv(-2 * l2 + jnp.outer(l1, l1) / (2 * l3))
