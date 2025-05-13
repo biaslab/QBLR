@@ -33,7 +33,7 @@ class NormalWishartDistribution(VariationalDistribution):
     q(μ,Λ) = N(μ|m,(κΛ)^(-1)) * W(Λ|ν,Ψ)
     """
 
-    def __init__(self, dim, mu0=None, Psi0=None, kappa0=0.01, nu0=None, seed=0, clip_z=15.0):
+    def __init__(self, dim, mu0=None, Psi0=None, kappa0=0.01, nu0=None, seed=0, clip_z=15.0, skip_horizontal_space_projection=False):
         """
         Initialize the Normal-Wishart distribution.
 
@@ -56,6 +56,9 @@ class NormalWishartDistribution(VariationalDistribution):
         self.kappa = kappa0
         self.nu = self.nu0
         self.clip_z = clip_z
+        self.skip_horizontal_space_projection = skip_horizontal_space_projection
+
+        print(f"NormalWishartDistribution skip_horizontal_space_projection: {self.skip_horizontal_space_projection}")
 
         # Initialize PRNG key
         self.prng = random.PRNGKey(seed)
@@ -282,12 +285,14 @@ class NormalWishartDistribution(VariationalDistribution):
             g_Psi,
             g_nu,
         )
-        gθ1, gθ2, gθ3, gθ4 = self.projection_on_horizontal_space(
-            gθ1,
-            gθ2,
-            gθ3,
-            gθ4,
-        )
+        if not self.skip_horizontal_space_projection:
+            print("Projection on horizontal space")
+            gθ1, gθ2, gθ3, gθ4 = self.projection_on_horizontal_space(
+                gθ1,
+                gθ2,
+                gθ3,
+                gθ4,
+            )
         return dict(
             target_theta1=gθ1,
             target_theta2=gθ2,
@@ -809,17 +814,17 @@ class NormalWishartDistribution(VariationalDistribution):
             kappa,
             nu,
         )
-
-        gθ1, gθ2, gθ3, gθ4 = self._projection_on_horizontal_space_pure(
-            gθ1,
-            gθ2,
-            gθ3,
-            gθ4,
-            theta1,
-            theta2,
-            theta3,
-            theta4,
-        )
+        if not self.skip_horizontal_space_projection:
+            gθ1, gθ2, gθ3, gθ4 = self._projection_on_horizontal_space_pure(
+                gθ1,
+                gθ2,
+                gθ3,
+                gθ4,
+                theta1,
+                theta2,
+                theta3,
+                theta4,
+            )
 
         return dict(
             target_theta1=gθ1,
