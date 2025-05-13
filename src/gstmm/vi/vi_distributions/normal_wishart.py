@@ -4,7 +4,7 @@ from jax import random
 from jax.scipy.special import digamma  # trigamma via jax.scipy.special.polygamma(1, x)
 
 from gstmm.vi.base import VariationalDistribution
-
+from gstmm.vi.vi_distributions.utils import pack, unpack
 
 def mvdigamma(t, d):
     """
@@ -924,6 +924,17 @@ class NormalWishartDistribution(VariationalDistribution):
             "kappa": kappa_new,
             "nu": nu_new
         }
+
+def natural_flatten_to_expectation_params_nw(lam_flat, d):
+    l1, l2, l3, l4 = unpack(lam_flat, d)
+    mu = -(0.5) * l1 / l3
+    Psi = jnp.linalg.inv(-2 * l2 + jnp.outer(l1, l1) / (2 * l3))
+    kappa, nu = -2 * l3, d + 2 * l4
+    t1 = nu * Psi @ mu
+    t2 = nu * Psi
+    t3 = nu * mu @ Psi @ mu + d / kappa
+    t4 = jnp.linalg.slogdet(Psi)[1] + d * jnp.log(2.0) + mvdigamma(nu / 2.0, d)
+    return pack(t1, t2, t3, t4)
 
 
 # ---------------------------------------------------------------------

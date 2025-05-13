@@ -3,8 +3,9 @@ import jax.numpy as jnp
 from jax import random
 from jax.scipy.special import digamma
 
-from gstmm.vi.vi_distributions.normal_wishart import NormalWishartDistribution
+from gstmm.vi.vi_distributions.normal_wishart import NormalWishartDistribution, natural_flatten_to_expectation_params_nw
 from tests import random_normal_wishart_params
+from gstmm.vi.vi_distributions.utils import pack, unpack
 
 def normal_wishart_sufficient_expectations(mu, Psi, kappa, nu):
     """Return E_q[T(z,Λ)] as a *flattened* vector matching the order
@@ -107,6 +108,10 @@ def test_sufficient_statistics_match_closed_form(dim, samples):
     tol = 150.0 / jnp.sqrt(samples)
     assert max_err < tol, f"max |Δ|={max_err:.3e}  tol={tol:.3e}"
 
+    lam_tuple = dist.standard_to_natural_parameters(mu, Psi, kappa, nu)
+    lam_flat = pack(*lam_tuple)
+    theta_exp_implemented = natural_flatten_to_expectation_params_nw(lam_flat, dim)
+    assert jnp.allclose(theta_exp_implemented, theta_exp, rtol=1e-4)
 
 @pytest.mark.parametrize("n_samples", [1, 5, 10])
 def test_sample_always_returns_leading_axis(n_samples):
