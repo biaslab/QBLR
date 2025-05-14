@@ -594,10 +594,11 @@ def run_blr_normal_wishart_example(dataset, run_dir, config, log_file, skip_hori
     log_message(log_file, f"Test accuracy: {accuracy:.4f}")
 
     # Get final variational parameters
-    var_params = var_dist.get_params()
+    var_params = var_dist.get_var_params()
+    format_var_params = [f"{key}: {value:.3g}" for key, value in var_params.items()]
     log_message(
         log_file,
-        f"Final kappa: {var_params['kappa']:.3g}, nu: {var_params['nu']:.3g}",
+        f"Final params: {', '.join(format_var_params)}",
     )
     log_message(log_file, f"Final ELBO: {elbo_values[-1]:.4f}")
 

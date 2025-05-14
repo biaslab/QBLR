@@ -1,5 +1,6 @@
 class VariationalDistribution:
     """Base class for variational distributions"""
+    grad_sign = +1  # Default sign for gradient/Hessian
 
     def __init__(self):
         """Initialize the variational distribution"""

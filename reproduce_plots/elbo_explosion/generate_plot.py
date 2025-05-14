@@ -86,7 +86,6 @@ def plot_elbos_side_by_side(csv_path1, csv_path2, output_path,
     ax2.xaxis.set_major_locator(MaxNLocator(integer=True))
     
     # Add tight layout and super title
-    plt.suptitle("Comparison of ELBO Convergence", fontsize=16)
     plt.tight_layout(rect=[0, 0, 1, 0.95])  # Adjust for the super title
     
     # Save the plot in both PNG and PDF formats
@@ -166,3 +165,5 @@ if __name__ == "__main__":
     # Simple side-by-side plot
     output_path = "reproduce_plots/elbo_explosion/plots/elbo_comparison"
     plot_elbos_side_by_side(csv_with_projection, csv_without_projection, output_path)
+
+    

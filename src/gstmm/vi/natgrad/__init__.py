@@ -5,6 +5,7 @@ import jax.numpy as jnp
 import jax.random as jr
 
 from gstmm.vi.base import VariationalInference
+from gstmm.vi.vi_distributions import NormalWishartDistribution, StudentTDistribution
 
 
 class NaturalGradientVI(VariationalInference):
@@ -18,7 +19,7 @@ class NaturalGradientVI(VariationalInference):
         variational_dist,
         n_elbo_samples=10,
         n_grad_samples=5,
-        hessian_diag=True,
+        hessian_diag=False,
         clip_z=15.0,
     ):
         """
@@ -26,15 +27,25 @@ class NaturalGradientVI(VariationalInference):
 
         Args:
             model: Bayesian model (e.g., BayesianLogisticRegression)
-            variational_dist: Variational distribution (e.g., NormalWishartDistribution)
+            variational_dist: Variational distribution (e.g., NormalWishartDistribution or StudentTDistribution)
             n_elbo_samples: Number of Monte Carlo samples for ELBO estimation
             n_grad_samples: Number of Monte Carlo samples for gradient estimation
-            hessian_diag: Whether to compute diagonal of Hessian
+            hessian_diag: Whether to compute diagonal of Hessian for the model's derivative calculations.
+                          If StudentTDistribution is used, this is forced to True.
         """
         super().__init__(model, variational_dist)
         self.n_elbo_samples = n_elbo_samples
         self.n_grad_samples = n_grad_samples
-        self.hessian_diag = hessian_diag
+        
+        # If the variational distribution is StudentT, force hessian_diag to True
+        # because the StudentT natural gradient updates are typically derived with diagonal Hessian.
+        if isinstance(variational_dist, StudentTDistribution):
+            self.hessian_diag = True
+            # Optional: print a message so the user is aware.
+            # print("INFO: NaturalGradientVI detected StudentTDistribution, forcing hessian_diag=True.")
+        else:
+            self.hessian_diag = hessian_diag # Use the provided value for other distributions
+            
         self.rng = jr.PRNGKey(0)
         self.clip_z = clip_z
 
@@ -76,20 +87,28 @@ class NaturalGradientVI(VariationalInference):
         log_joint = jax.vmap(lambda z: self.model.log_joint(z, (x, y)))(z_samples)
 
         # Compute log variational probability for each sample
-        log_var = self.variational_dist.log_prob((z_samples, w_samples))
+        if isinstance(self.variational_dist, NormalWishartDistribution):
+            # NormalWishartDistribution.log_prob expects a single tuple (z_samples, Lambda_samples)
+            # In this context, w_samples holds Lambda_samples for NormalWishart
+            log_var = self.variational_dist.log_prob((z_samples, w_samples))
+        elif isinstance(self.variational_dist, StudentTDistribution):
+            # StudentTDistribution.log_prob expects z_samples and w_samples as separate arguments
+            log_var = self.variational_dist.log_prob(z_samples, w_samples)
+        else:
+            raise TypeError(f"Unsupported variational distribution type for log_prob in compute_elbo: {type(self.variational_dist)}")
 
         # Compute ELBO
         log_joint_mean = jnp.mean(log_joint)
         log_var_mean = jnp.mean(log_var)
-        elbo = log_joint_mean - log_var_mean
+        kl = log_joint_mean - log_var_mean
 
-        return -elbo, log_joint_mean, log_var_mean
+        return self.variational_dist.grad_sign * kl, log_joint_mean, log_var_mean
 
     # ---------------------------------------------------------------------
     # 1. Pure JIT‑compiled worker
     # ---------------------------------------------------------------------
     @partial(jax.jit, static_argnums=0)  # 'self' is treated as static
-    def _single_update_step_impl(
+    def _single_update_step_impl_nw(
         self,
         params,  # (mu, Psi, kappa, nu)
         key,  # PRNGKey
@@ -98,8 +117,6 @@ class NaturalGradientVI(VariationalInference):
         beta,  # scalar DeviceArray
     ):
         """One NGVI step – *no* Python side‑effects in here!"""
-        mu, Psi, kappa, nu = params
-
         # IMPORTANT: Don't modify self.variational_dist inside jitted code
         # Instead, use the provided params directly
 
@@ -112,10 +129,7 @@ class NaturalGradientVI(VariationalInference):
         # Use the variational distribution functions directly with params
         # instead of setting them in the object
         z_batch, Λ_batch = self.variational_dist.sample_with_params(
-            mu,
-            Psi,
-            kappa,
-            nu,
+            *params,
             n_samples=S,
             key=subkey,
         )
@@ -130,20 +144,16 @@ class NaturalGradientVI(VariationalInference):
                 data_batch,
                 hessian_diag=self.hessian_diag,
             )
-            H = jnp.diag(H) if H.ndim == 1 else H  # ensure full Hessian
             return val, g, H
 
         f_vals, grad_f, hess_f = jax.vmap(_f_with_derivs)(z_batch)
-        # shapes: (S,), (S,d), (S,d,d)
+        # shapes: (S,), (S,d), (S,d)
 
         # ------------------------------------------------------------
         # 3. natural‑gradient targets
         # ------------------------------------------------------------
         targets = self.variational_dist.compute_update_targets_with_params(
-            mu,
-            Psi,
-            kappa,
-            nu,
+            *params,
             f_vals=f_vals,
             grad_f=grad_f,
             hess_f=hess_f,
@@ -158,50 +168,189 @@ class NaturalGradientVI(VariationalInference):
         # Instead of calling natural_gradient_update which mutates state,
         # compute the updated parameters directly
         new_params = self.variational_dist.compute_updated_params(
-            mu,
-            Psi,
-            kappa,
-            nu,
+            *params,
             targets,
             beta,
         )
 
         # Split the key once per outer call
         return (
-            (new_params["mu"], new_params["Psi"], new_params["kappa"], new_params["nu"]),
+            new_params,
             key,
         )
+
+    # ---------------------------------------------------------------------
+    # 1. Pure JIT‑compiled worker FOR STUDENT T
+    # ---------------------------------------------------------------------
+    @partial(jax.jit, static_argnums=0)
+    def _single_update_step_impl_st(
+        self,
+        mu_st, sigma_st, a_st,  # Explicit Student-T parameters
+        key,
+        data_batch,
+        N,
+        beta,
+    ):
+        """JIT worker for StudentTDistribution parameters."""
+        key, subkey = jr.split(key)
+        S = self.n_grad_samples
+
+        # Call StudentTDistribution's specific sample_with_params
+        # It should return (z_batch, aux_data), aux_data might be None
+        z_batch, aux_lambda_data = self.variational_dist.sample_with_params(
+            mu_st, sigma_st, a_st,
+            n_samples=S,
+            key=subkey,
+        )
+        z_batch = jnp.clip(z_batch, -self.clip_z, self.clip_z)
+
+        # Evaluate f, ∇f, ∇²f for each sample
+        def _f_with_derivs(z):
+            val, g, H = self.model.compute_fn_with_derivatives(
+                z,
+                data_batch,
+                hessian_diag=self.hessian_diag, # Student-T often uses diagonal Hessian
+            )
+            return val, g, H
+        f_vals, grad_f, hess_f = jax.vmap(_f_with_derivs)(z_batch)
+
+        # Apply distribution-specific sign to gradient and Hessian
+        grad_f = self.variational_dist.grad_sign * grad_f
+        hess_f = self.variational_dist.grad_sign * hess_f
+
+        # Call StudentTDistribution's specific compute_update_targets_with_params
+        targets = self.variational_dist.compute_update_targets_with_params(
+            mu_st, sigma_st, a_st,
+            f_vals=f_vals,
+            grad_f=grad_f,
+            hess_f=hess_f,
+            N=N,
+            z_batch=z_batch,
+            Lambda_batch=aux_lambda_data, # Pass aux_data, StudentT method must handle it
+        )
+
+        # Call StudentTDistribution's specific compute_updated_params
+        new_params_st_tuple = self.variational_dist.compute_updated_params(
+            mu_st, sigma_st, a_st,
+            targets,
+            beta,
+        )
+        # Expected to return (mu_new, sigma_new, a_new)
+        return new_params_st_tuple, key
 
     def single_update_step(self, data_batch, N, beta):
         """
         Perform one natural‑gradient step and **mutate self in Python space**.
-
-        Parameters
-        ----------
-        data_batch : (x_batch, y_batch)
-        N          : int or DeviceArray
-        beta       : float or DeviceArray
+        Dispatches to specialized JIT-compiled workers based on variational distribution type.
         """
-        # Pack current variational parameters and call the jitted worker
-        param_tuple = (
-            self.variational_dist.mu,
-            self.variational_dist.Psi,
-            self.variational_dist.kappa,
-            self.variational_dist.nu,
+        params_dict = self.variational_dist.get_params()
+        # open_params_dict returns a tuple: (mu, Psi, kappa, nu) for NW
+        # or (mu, sigma, a) for StudentT
+        params_tuple_from_dist = self.variational_dist.open_params_dict(params_dict)
+
+        rng_for_jit = self.rng
+        N_arr = jnp.asarray(N)
+        beta_arr = jnp.asarray(beta)
+
+        if isinstance(self.variational_dist, NormalWishartDistribution):
+            # Unpack params for NormalWishart-specific JIT call
+            mu_nw, Psi_nw, kappa_nw, nu_nw = params_tuple_from_dist
+            updated_params_tuple, next_rng = self._single_update_step_impl_nw(
+                mu_nw, Psi_nw, kappa_nw, nu_nw, rng_for_jit, data_batch, N_arr, beta_arr
+            )
+        elif isinstance(self.variational_dist, StudentTDistribution):
+            # Unpack params for StudentT-specific JIT call
+            mu_st, sigma_st, a_st = params_tuple_from_dist # Expects 3 params
+            updated_params_tuple, next_rng = self._single_update_step_impl_st(
+                mu_st, sigma_st, a_st, 
+                rng_for_jit, data_batch, N_arr, beta_arr
+            )
+        else:
+            raise TypeError(f"Unsupported variational distribution type: {type(self.variational_dist)}")
+        
+        self.rng = next_rng
+        
+        updated_params_dict_to_return = self.variational_dist.pack_params_dict(updated_params_tuple)
+        self.variational_dist.set_params(updated_params_tuple) 
+        
+        return updated_params_dict_to_return
+
+    # Renamed for clarity, specific to NormalWishart parameter structure
+    @partial(jax.jit, static_argnums=(0,)) 
+    def _single_update_step_impl_nw(
+        self, mu, Psi, kappa, nu, rng, data_batch, N, beta
+    ):
+        """JIT worker for NormalWishart parameters."""
+        # ... (original content of _single_update_step_impl) ...
+        # Sample from q with current params
+        rng, sample_key = jax.random.split(rng)
+        # Use the pure sampling function of the distribution if available and appropriate
+        # For now, assuming direct sampling logic or that it's handled by a generic call if _single_update_step_impl becomes generic
+        # This part needs to be careful if we make it polymorphic
+        # z_batch, Lambda_batch = self.variational_dist.sample_with_params(mu, Psi, kappa, nu, n_samples=self.n_monte_carlo_samples, key=sample_key)
+        
+        # Temporary direct sampling for NW, to be refactored for polymorphism
+        # This simulates what self.variational_dist.sample_with_params would do for NW
+        # This is a placeholder and not ideal for a generic VI.
+        Lambda_batch = jax.vmap(lambda key: self._sample_wishart_jit(key, nu, Psi))(jax.random.split(sample_key, self.n_grad_samples))
+        cov_batch = jax.vmap(lambda L: jnp.linalg.inv(kappa * L) + 1e-6 * jnp.eye(mu.shape[0]))(Lambda_batch)
+        z_batch = jax.vmap(lambda key, m, c: jax.random.multivariate_normal(key, m, c))(
+            jax.random.split(rng, self.n_grad_samples),
+            jnp.tile(mu[None,:], (self.n_grad_samples,1)), 
+            cov_batch
         )
-        (mu_new, Psi_new, kappa_new, nu_new), self.rng = self._single_update_step_impl(
-            param_tuple,
-            self.rng,
-            data_batch,
-            jnp.asarray(N),  # make sure scalars are arrays inside jit
-            jnp.asarray(beta),
+        z_batch = jnp.clip(z_batch, -self.clip_z, self.clip_z)
+        # End temporary direct sampling
+
+        x_batch, y_batch = data_batch
+
+        # Compute fn and its derivatives (vectorised)
+        fn_val_batch, grad_fn_batch, hess_fn_batch = jax.vmap(
+            lambda z_sample: self.model.compute_fn_with_derivatives(z_sample, (x_batch, y_batch), self.hessian_diag)
+        )(z_batch)
+
+        # Apply distribution-specific sign to gradient and Hessian
+        grad_fn_batch = self.variational_dist.grad_sign * grad_fn_batch
+        hess_fn_batch = self.variational_dist.grad_sign * hess_fn_batch
+
+        # Compute update targets in theta-space (natural parameters)
+        # This will need to be polymorphic too
+        # targets = self.variational_dist.compute_update_targets(
+        #     fn_val_batch, grad_fn_batch, hess_fn_batch, N, z_batch, Lambda_batch
+        # )
+        # For now, directly call the NormalWishart pure version for testing
+        nw_dist = self.variational_dist # Assuming it's NormalWishart
+        targets = nw_dist.compute_update_targets_with_params(
+            mu, Psi, kappa, nu, 
+            fn_val_batch, grad_fn_batch, hess_fn_batch, N, z_batch, Lambda_batch
         )
 
-        # Write them back to the distribution object
-        self.variational_dist.set_params(
-            dict(mu=mu_new, Psi=Psi_new, kappa=kappa_new, nu=nu_new),
-        )
-        return self.variational_dist.get_params()
+        # Natural gradient update in natural parameter space
+        # This should also call a polymorphic method on variational_dist
+        # updated_params_tuple = self.variational_dist.compute_updated_params(mu, Psi, kappa, nu, targets, beta)
+        # For now, directly call the NormalWishart pure version
+        updated_params_tuple = nw_dist.compute_updated_params(mu, Psi, kappa, nu, targets, beta)
+
+        return updated_params_tuple, rng
+
+    # Helper for JIT-compatible Wishart sampling (example, might need refinement)
+    @partial(jax.jit, static_argnums=(0,)) # Make static if nu and Psi structure is fixed for JIT
+    def _sample_wishart_jit(self, key, nu, scale_matrix):
+        d = scale_matrix.shape[0]
+        # Bartlett decomposition
+        A = jnp.zeros((d, d))
+        # Diagonal elements: sqrt of chi-squared
+        diag_vals = jnp.sqrt(jax.random.chisquare(key, nu - jnp.arange(d)))
+        A = A.at[jnp.diag_indices(d)].set(diag_vals)
+        # Lower triangular elements: N(0,1)
+        # Need to generate (d*(d-1))//2 random numbers
+        key, tril_key = jax.random.split(key)
+        tril_indices = jnp.tril_indices(d, k=-1)
+        tril_normals = jax.random.normal(tril_key, shape=(tril_indices[0].shape[0],))
+        A = A.at[tril_indices].set(tril_normals)
+
+        L = jnp.linalg.cholesky(scale_matrix)
+        return L @ A @ A.T @ L.T
 
     def fit(
         self,
@@ -258,12 +407,11 @@ class NaturalGradientVI(VariationalInference):
 
                     # Update parameters
                     key, subkey = jr.split(key)
-                    updated_params = self.single_update_step(
+                    self.single_update_step(
                         (x_batch, y_batch),
                         N=n_samples,
                         beta=beta,
                     )
-                    self.variational_dist.set_params(updated_params)
 
                 # Compute ELBO and test accuracy at log intervals
                 if epoch % 10 == 0 or epoch == n_epochs - 1:
@@ -341,9 +489,12 @@ class NaturalGradientVI(VariationalInference):
         # Sample from variational posterior
         z_samples, _ = self.variational_dist.sample(n_samples=n_samples, key=sample_key)
 
-        # Compute predictions for each sample
-        probs = jax.vmap(lambda z: self.model.predict_proba(z, x))(z_samples)
-
+        if isinstance(self.variational_dist, StudentTDistribution):
+            probs = jax.vmap(lambda z: self.model.predict_proba(z, x))(-z_samples)
+        elif isinstance(self.variational_dist, NormalWishartDistribution):
+            probs = jax.vmap(lambda z: self.model.predict_proba(z, x))(z_samples)
+        else:
+            raise TypeError(f"Unsupported variational distribution type: {type(self.variational_dist)}")
         # Compute mean and standard deviation
         mean_probs = jnp.mean(probs, axis=0)
         std_probs = jnp.std(probs, axis=0)
