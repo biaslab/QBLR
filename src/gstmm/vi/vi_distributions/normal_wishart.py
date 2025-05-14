@@ -32,7 +32,7 @@ class NormalWishartDistribution(VariationalDistribution):
     The distribution is defined as:
     q(μ,Λ) = N(μ|m,(κΛ)^(-1)) * W(Λ|ν,Ψ)
     """
-    grad_sign = -1  # Use negative gradient/Hessian for NG updates
+    grad_sign = 1  # Use negative gradient/Hessian for NG updates
 
     def __init__(self, dim, mu0=None, Psi0=None, kappa0=0.01, nu0=None, seed=0, clip_z=15.0, skip_horizontal_space_projection=False):
         """

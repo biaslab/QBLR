@@ -100,9 +100,9 @@ class NaturalGradientVI(VariationalInference):
         # Compute ELBO
         log_joint_mean = jnp.mean(log_joint)
         log_var_mean = jnp.mean(log_var)
-        elbo = log_joint_mean - log_var_mean
+        kl = log_joint_mean - log_var_mean
 
-        return elbo, log_joint_mean, log_var_mean
+        return self.variational_dist.grad_sign * kl, log_joint_mean, log_var_mean
 
     # ---------------------------------------------------------------------
     # 1. Pure JIT‑compiled worker
@@ -489,9 +489,12 @@ class NaturalGradientVI(VariationalInference):
         # Sample from variational posterior
         z_samples, _ = self.variational_dist.sample(n_samples=n_samples, key=sample_key)
 
-        # Compute predictions for each sample
-        probs = jax.vmap(lambda z: self.model.predict_proba(z, x))(z_samples)
-
+        if isinstance(self.variational_dist, StudentTDistribution):
+            probs = jax.vmap(lambda z: self.model.predict_proba(z, x))(-z_samples)
+        elif isinstance(self.variational_dist, NormalWishartDistribution):
+            probs = jax.vmap(lambda z: self.model.predict_proba(z, x))(z_samples)
+        else:
+            raise TypeError(f"Unsupported variational distribution type: {type(self.variational_dist)}")
         # Compute mean and standard deviation
         mean_probs = jnp.mean(probs, axis=0)
         std_probs = jnp.std(probs, axis=0)
