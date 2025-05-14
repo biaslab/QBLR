@@ -87,14 +87,22 @@ class NaturalGradientVI(VariationalInference):
         log_joint = jax.vmap(lambda z: self.model.log_joint(z, (x, y)))(z_samples)
 
         # Compute log variational probability for each sample
-        log_var = self.variational_dist.log_prob(z_samples, w_samples)
+        if isinstance(self.variational_dist, NormalWishartDistribution):
+            # NormalWishartDistribution.log_prob expects a single tuple (z_samples, Lambda_samples)
+            # In this context, w_samples holds Lambda_samples for NormalWishart
+            log_var = self.variational_dist.log_prob((z_samples, w_samples))
+        elif isinstance(self.variational_dist, StudentTDistribution):
+            # StudentTDistribution.log_prob expects z_samples and w_samples as separate arguments
+            log_var = self.variational_dist.log_prob(z_samples, w_samples)
+        else:
+            raise TypeError(f"Unsupported variational distribution type for log_prob in compute_elbo: {type(self.variational_dist)}")
 
         # Compute ELBO
         log_joint_mean = jnp.mean(log_joint)
         log_var_mean = jnp.mean(log_var)
         elbo = log_joint_mean - log_var_mean
 
-        return -elbo, log_joint_mean, log_var_mean
+        return elbo, log_joint_mean, log_var_mean
 
     # ---------------------------------------------------------------------
     # 1. Pure JIT‑compiled worker
@@ -206,6 +214,10 @@ class NaturalGradientVI(VariationalInference):
             return val, g, H
         f_vals, grad_f, hess_f = jax.vmap(_f_with_derivs)(z_batch)
 
+        # Apply distribution-specific sign to gradient and Hessian
+        grad_f = self.variational_dist.grad_sign * grad_f
+        hess_f = self.variational_dist.grad_sign * hess_f
+
         # Call StudentTDistribution's specific compute_update_targets_with_params
         targets = self.variational_dist.compute_update_targets_with_params(
             mu_st, sigma_st, a_st,
@@ -297,6 +309,9 @@ class NaturalGradientVI(VariationalInference):
             lambda z_sample: self.model.compute_fn_with_derivatives(z_sample, (x_batch, y_batch), self.hessian_diag)
         )(z_batch)
 
+        # Apply distribution-specific sign to gradient and Hessian
+        grad_fn_batch = self.variational_dist.grad_sign * grad_fn_batch
+        hess_fn_batch = self.variational_dist.grad_sign * hess_fn_batch
 
         # Compute update targets in theta-space (natural parameters)
         # This will need to be polymorphic too
