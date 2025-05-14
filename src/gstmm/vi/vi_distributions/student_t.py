@@ -1,5 +1,7 @@
 import jax
 import jax.numpy as jnp
+from jax import random
+from jax.scipy.special import gammaln, digamma
 
 from gstmm.vi.base import VariationalDistribution
 
@@ -21,18 +23,21 @@ class StudentTDistribution(VariationalDistribution):
         """
         self.dim = dim
         self.prior_a0 = prior_a0
-        self.rng = jax.random.PRNGKey(seed)
+        self.key = random.PRNGKey(seed)
 
-        # Initialize variational parameters
-        self._initialize_params()
+        # Initialize intrinsic parameters
+        # self.mu = random.normal(self.key, (dim,)) * 0.01 
+        # self.sigma = jnp.ones(dim) * 0.1
+        # self.a = prior_a0
+        self._initialize_params() # Call the original initializer
 
-        # Initialize Vadam parameters
-        self.m = None  # First moment estimate
-        self.v = None  # Second moment estimate
-        self.t = 0  # Time step
-        self.gamma1 = 0.9  # Momentum decay rate
-        self.gamma2 = 0.999  # Learning rate decay rate
-        self.epsilon = 1e-8  # Numerical stability constant
+        # Vadam parameters (if you intend to keep Vadam specific to StudentT)
+        self.m = None
+        self.v = None
+        self.t = 0
+        self.gamma1 = 0.9
+        self.gamma2 = 0.999
+        self.epsilon = 1e-8
 
     def _initialize_params(self):
         """Initialize the variational parameters.
@@ -40,17 +45,10 @@ class StudentTDistribution(VariationalDistribution):
         Returns:
             Dictionary of initialized parameters
         """
-        # Mean vector - use smaller initialization scale
-        self.rng, mu_key = jax.random.split(self.rng)
-        self.mu = jax.random.normal(mu_key, (self.dim,)) * 0.01
-
-        # Diagonal covariance matrix (stored as std deviations for numerical stability)
-        # Start with a more conservative initial variance
+        self.key, mu_key = random.split(self.key)
+        self.mu = random.normal(mu_key, (self.dim,)) * 0.01
         self.sigma = jnp.ones((self.dim,)) * 0.1
-
-        # Shape parameter (must be > 1 to ensure variance exists)
-        # Start with a larger shape parameter for more stability
-        self.a = 3.0
+        self.a = self.prior_a0 # Ensure prior_a0 is used as intended
 
     def _initialize_vadam(self):
         """Initialize Vadam parameters"""
@@ -66,24 +64,45 @@ class StudentTDistribution(VariationalDistribution):
         }
         self.t = 0
 
-    def get_params(self):
+    def get_params(self) -> dict:
         """Get the current variational parameters.
 
         Returns:
             Dictionary of current parameters
         """
-        return {"mu": self.mu, "sigma": self.sigma, "a": self.a}
+        return dict(mu=self.mu, sigma=self.sigma, a=self.a)
 
-    def set_params(self, params):
+    def set_params(self, params: tuple):
         """Set new variational parameters.
 
         Args:
-            params: Dictionary of new parameters
+            params: Dictionary of new parameters {mu, sigma, a}
         """
-        self.mu = params["mu"]
-        self.sigma = params["sigma"]
-        self.a = params["a"]
+        if not isinstance(params, tuple):
+            raise TypeError(f"Expected a tuple for params, got {type(params)}")
+        if len(params) != 3:
+            raise ValueError(f"Expected a 3-element tuple (mu, sigma, a), got {len(params)} elements")
+        self.mu = params[0]
+        self.sigma = params[1]
+        self.a = params[2]
 
+    def open_params_dict(self, params_dict: dict):
+        """
+        Convert the distribution's intrinsic parameters (from get_params)
+        into a tuple for potential use by an adapter or a more generic VI.
+
+        Args:
+            params_dict: A dictionary, typically from self.get_params(),
+                         containing {"mu", "sigma", "a"}.
+
+        Returns:
+            A tuple (mu, sigma, a).
+        """
+        return params_dict["mu"], params_dict["sigma"], params_dict["a"]
+
+    def get_var_params(self) -> dict:
+        return dict(a=self.a)
+    
     def sample(self, n_samples=1, key=None):
         """Sample from the Student's t variational distribution.
 
@@ -91,59 +110,56 @@ class StudentTDistribution(VariationalDistribution):
             (z, w): Parameter samples and mixing weights
         """
         if key is None:
-            self.rng, key = jax.random.split(self.rng)
+            self.key, key = random.split(self.key)
 
-        key_w, key_z = jax.random.split(key)
+        key_w, key_z = random.split(key)
 
         # Sample w from inverse gamma IG(a,a)
         # We sample from gamma and take reciprocal
-        w_samples = jax.random.gamma(key_w, self.a, (n_samples,)) / self.a
+        w_samples = random.gamma(key_w, self.a, (n_samples,)) / self.a
         w_samples = 1.0 / w_samples
 
         # Sample z from N(μ, w*Σ)
         def sample_one(w_i, key_i):
-            noise = jax.random.normal(key_i, (self.dim,))
+            noise = random.normal(key_i, (self.dim,))
             return self.mu + jnp.sqrt(w_i) * self.sigma * noise
 
         if n_samples == 1:
             z_samples = sample_one(w_samples[0], key_z)
             w_samples = w_samples[0]
         else:
-            keys_z = jax.random.split(key_z, n_samples)
-            z_samples = jax.vmap(sample_one)(w_samples, keys_z)
+            keys_z = random.split(key_z, n_samples)
+            z_samples = random.vmap(sample_one)(w_samples, keys_z)
 
         return z_samples, w_samples
 
-    def log_prob(self, samples):
+    def log_prob(self, z_samples, w_samples):
         """Compute log probability of samples under the variational distribution.
 
         Args:
-            samples: Tuple of (z, w) samples
+            z_samples: Parameter samples
+            w_samples: Auxiliary weight samples
 
         Returns:
             Log probability: log q(z,w) = log q(z|w) + log q(w)
         """
-        z, w = samples
-
         # Log q(z|w) - Gaussian with scaled covariance
-        if z.ndim > 1:  # Multiple samples
+        if z_samples.ndim > 1:  # Multiple samples
             # Handle batch of samples with vmap
-            log_q_z_given_w = jax.vmap(
-                lambda z_i, w_i: jnp.sum(
-                    jax.scipy.stats.norm.logpdf(
+            log_q_z_given_w = jnp.sum(
+                random.vmap(
+                    lambda z_i, w_i: random.norm.logpdf(
                         z_i,
                         self.mu,
                         jnp.sqrt(w_i) * self.sigma,
                     ),
-                ),
-            )(z, w)
-        else:  # Single sample
-            log_q_z_given_w = jnp.sum(
-                jax.scipy.stats.norm.logpdf(z, self.mu, jnp.sqrt(w) * self.sigma),
+                )(z_samples, w_samples),
             )
+        else:  # Single sample
+            log_q_z_given_w = random.norm.logpdf(z_samples, self.mu, jnp.sqrt(w_samples) * self.sigma)
 
         # Log q(w) - inverse gamma distribution
-        log_q_w = jax.scipy.stats.gamma.logpdf(1.0 / w, self.a, scale=1.0 / self.a)
+        log_q_w = random.gamma.logpdf(1.0 / w_samples, self.a, scale=1.0 / self.a)
 
         # Total log probability
         return log_q_z_given_w + log_q_w

@@ -183,21 +183,46 @@ class NormalWishartDistribution(VariationalDistribution):
 
             return log_W + log_N  # (S,)
 
-    def get_params(self):
+    def get_params(self) -> dict:
         return dict(mu=self.mu, Psi=self.Psi, kappa=self.kappa, nu=self.nu)
 
-    def set_params(self, params:tuple):
+    def set_params(self, params: tuple):
+        """Set new variational parameters.
+
+        Args:
+            params: Tuple of new parameters (mu, Psi, kappa, nu).
+        """
+        if not isinstance(params, tuple):
+            raise TypeError(f"Expected a tuple for params, got {type(params)}")
+        if len(params) != 4:
+            raise ValueError(f"Expected a 4-element tuple (mu, Psi, kappa, nu), got {len(params)} elements")
+        
         self.mu = params[0]
         self.Psi = params[1]
         self.kappa = params[2]
         self.nu = params[3]
     
-    def get_var_params(self):
+    def get_var_params(self) -> dict:
         return dict(kappa=self.kappa, nu=self.nu)
     
-    def open_params_dict(self, params:dict):
-        return params["mu"], params["Psi"], params["kappa"], params["nu"]
-    
+    def get_params_for_save(self):
+        return dict(kappa=self.kappa, nu=self.nu)
+
+    def open_params_dict(self, params):
+        if isinstance(params, tuple):
+            # If params is already a tuple (e.g., from self.get_params()), return it directly
+            # Assuming it's in the correct order (mu, Psi, kappa, nu)
+            if len(params) == 4:
+                return params
+            else:
+                # This case should ideally not happen if get_params() is consistent
+                raise ValueError("Input tuple to open_params_dict has incorrect length.")
+        elif isinstance(params, dict):
+            # If params is a dictionary, extract in the correct order
+            return params["mu"], params["Psi"], params["kappa"], params["nu"]
+        else:
+            raise TypeError(f"Unsupported params type for open_params_dict: {type(params)}")
+
     def pack_params_dict(self, params):
         return dict(mu=params[0], Psi=params[1], kappa=params[2], nu=params[3])
 
@@ -743,9 +768,6 @@ class NormalWishartDistribution(VariationalDistribution):
 
         return z_samples, Lambda_samples
 
-    def get_params(self):
-        return self.mu, self.Psi, self.kappa, self.nu
-
     def compute_update_targets_with_params(
         self,
         mu,
@@ -768,7 +790,13 @@ class NormalWishartDistribution(VariationalDistribution):
             Psi: Scale matrix
             kappa: Precision scaling
             nu: Degrees of freedom
-            [other args same as compute_update_targets]
+            f_vals: function values at z_batch (S,)
+            grad_f: gradients at z_batch (S,d)
+            hess_f: Hessians at z_batch (S,d,d) - EXPECTED FULL HESSIAN
+            N: Total dataset size
+            z_batch: samples of z (S,d)
+            Lambda_batch: samples of Lambda (S,d,d)
+            add_prior: bool, optional
 
         Returns:
             Dictionary of target parameter values
@@ -780,24 +808,42 @@ class NormalWishartDistribution(VariationalDistribution):
         # Create local digamma cache for this function call
         digamma_cache = digamma((nu + 1 - jnp.arange(1, d + 1)) / 2)
 
-        # ---- 2. likelihood parts (vectorised, exactly like before) ----
-        g_mu_data = scale * jnp.mean(grad_f, axis=0)
+        # ---- Likelihood parts ----
+        g_mu_data = scale * jnp.mean(grad_f, axis=0) # E[grad_f]
 
+        # S_mats here represents E_q[(z-mu)(z-mu)^T | Lambda_s] = (kappa * Lambda_s)^-1
+        # Lambda_batch has shape (S,d,d)
+        # kappa is a scalar
+        # We need to compute inv(kappa * L_s) for each L_s in Lambda_batch
+        # Add small epsilon for numerical stability before inversion
         S_mats = jax.vmap(jnp.linalg.inv)(Lambda_batch)
-        trSH = jnp.einsum("sij,sji->s", S_mats, hess_f)
+
+        # trSH: E_q[ Tr( S_mats * hess_f ) ], where hess_f is (S,d,d)
+        # Original einsum for full Hessian: "sij,sji->s" means sum_{i,j} S_mats[s,i,j] * hess_f[s,j,i]
+        # This is Trace(S_mats @ hess_f.T) per sample, or Trace(S_mats @ hess_f) if hess_f is symmetric.
+        # If hess_f is H_fn, then we need Trace( (kL)^-1 @ H_fn ).
+        trSH = jnp.einsum("sij,sji->s", S_mats, hess_f) # Reverted to expect full hess_f
+
         g_kappa_data = scale * (-0.5 / kappa**2) * jnp.mean(trSH)
 
         Psi_inv = jnp.linalg.inv(Psi)
-        score_Psi = (
-            0.5 * jnp.einsum("ij,sjk,kl->sil", Psi_inv, Lambda_batch, Psi_inv) - 0.5 * nu * Psi_inv
-        )
-        g_Psi_data = scale * jnp.mean(f_vals[:, None, None] * score_Psi, axis=0)
-        g_Psi_data = 0.5 * (g_Psi_data + g_Psi_data.T)
+        # score_Psi involves Lambda_batch and f_vals.
+        # Original: 0.5 * jnp.einsum("ij,sjk,kl->sil", Psi_inv, Lambda_batch, Psi_inv) - 0.5 * nu * Psi_inv
+        # This computes Psi_inv @ Lambda_s @ Psi_inv for each sample s.
+        term_lambda_psi = jnp.einsum("ij,sjk,kl->sil", Psi_inv, Lambda_batch, Psi_inv)
+        score_Psi = 0.5 * term_lambda_psi - 0.5 * nu * Psi_inv # score_Psi is (S,d,d) if term_lambda_psi is (S,d,d)
+        
+        # g_Psi_data = E_q[ f_vals * score_Psi ]
+        # f_vals is (S,), score_Psi is (S,d,d). We need to average over S.
+        g_Psi_data = scale * jnp.mean(f_vals[:, None, None] * score_Psi, axis=0) # (d,d)
+        g_Psi_data = 0.5 * (g_Psi_data + g_Psi_data.T) # Symmetrize
 
-        logdet_L = jnp.linalg.slogdet(Lambda_batch)[1]
-        digamma_sum = jnp.sum(digamma_cache)
-        score_nu = 0.5 * (logdet_L - d * jnp.log(2.0) - jnp.linalg.slogdet(Psi)[1] - digamma_sum)
-        g_nu_data = scale * jnp.mean(f_vals * score_nu)
+        logdet_L = jnp.linalg.slogdet(Lambda_batch)[1] # (S,)
+        digamma_sum = jnp.sum(digamma_cache) # scalar
+        # score_nu = E_q[ 0.5 * (logdet(Lambda) - d*log(2) - logdet(Psi) - sum(digamma_nu_terms)) ]
+        score_nu = 0.5 * (logdet_L - d * jnp.log(2.0) - jnp.linalg.slogdet(Psi)[1] - digamma_sum) # (S,)
+        # g_nu_data = E_q[ f_vals * score_nu ]
+        g_nu_data = scale * jnp.mean(f_vals * score_nu) # scalar
 
         # ---- 3. prior terms ------------------------------------------------
         if add_prior:

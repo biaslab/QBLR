@@ -298,23 +298,38 @@ class BayesianLogisticRegression(BayesianModel):
             fn_val = self.check_numerical_stability(fn_val, "fn_val")
 
             # Compute gradient and full Hessian using analytical formulas
-            fn_grad, fn_hessian = self.stats(params, x, y)
+            fn_grad, fn_hessian_from_stats = self.stats(params, x, y)
             fn_grad = -fn_grad
-            fn_hessian = -fn_hessian
+            # fn_hessian_from_stats is already negative from the problem formulation perspective (usually -H)
+            # but self.stats returns H of -loglik, so if fn = -log p(D|z), then H_fn = -H_loglik
+            # So, if self.stats returns Hessian of -log p(D|z). The current code is: fn_hessian = -fn_hessian
+            # If stats returns H_of_neg_log_lik, then -H_of_neg_log_lik is needed for fn.
+            # Original: fn_hessian = -fn_hessian_from_stats
+            fn_hessian = -fn_hessian_from_stats # Keep as is for now based on current code.
+
             fn_grad = self.check_numerical_stability(fn_grad, "fn_grad")
+
+            # DEBUG PRINT
+            if self.verbose:
+                jax.debug.print("BR.compute_fn_with_derivatives: hessian_diag={hd}, fn_hessian_from_stats.shape={shape_stats}, fn_hessian.shape={shape_hess}", 
+                                hd=hessian_diag, shape_stats=fn_hessian_from_stats.shape, shape_hess=fn_hessian.shape)
 
             # Add a small regularization to Hessian to ensure positive definiteness
             if hessian_diag:
                 # Extract diagonal if requested
-                fn_hessian_diag = jnp.diag(fn_hessian)
+                fn_hessian_diag = jnp.diag(fn_hessian) # This uses fn_hessian (which is -fn_hessian_from_stats)
                 fn_hessian_diag = jnp.maximum(fn_hessian_diag, 1e-6)
                 fn_hessian_diag = self.check_numerical_stability(fn_hessian_diag, "fn_hessian_diag")
+                if self.verbose:
+                    jax.debug.print("BR.compute_fn_with_derivatives: returning DIAG hessian.shape={s}", s=fn_hessian_diag.shape)
                 return fn_val, fn_grad, fn_hessian_diag
             else:
                 # Add a small value to the diagonal of the full Hessian
                 reg_matrix = jnp.eye(fn_hessian.shape[0]) * 1e-6
                 fn_hessian = fn_hessian + reg_matrix
                 fn_hessian = self.check_numerical_stability(fn_hessian, "fn_hessian")
+                if self.verbose:
+                    jax.debug.print("BR.compute_fn_with_derivatives: returning FULL hessian.shape={s}", s=fn_hessian.shape)
                 return fn_val, fn_grad, fn_hessian
 
         return jax.lax.cond(

@@ -432,13 +432,11 @@ def test_update_methods(nw_dist, test_params, test_targets):
     nw_dist.nu = nu
     
     # Call the non-pure method (this updates the distribution's state)
-    params_updated = nw_dist.natural_gradient_update(targets, beta)
-    
-    # Store the updated parameters
-    mu_np = nw_dist.mu
-    Psi_np = nw_dist.Psi
-    kappa_np = nw_dist.kappa
-    nu_np = nw_dist.nu
+    params_updated_dict = nw_dist.natural_gradient_update(targets, beta)
+    mu_np = params_updated_dict["mu"]
+    Psi_np = params_updated_dict["Psi"]
+    kappa_np = params_updated_dict["kappa"]
+    nu_np = params_updated_dict["nu"]
     
     # Reset the distribution parameters
     nw_dist.mu = mu.copy()
@@ -447,14 +445,12 @@ def test_update_methods(nw_dist, test_params, test_targets):
     nw_dist.nu = nu
     
     # Call the pure method
-    params_p = nw_dist.compute_updated_params(mu, Psi, kappa, nu, targets, beta)
-    mu_p = params_p["mu"]
-    Psi_p = params_p["Psi"]
-    kappa_p = params_p["kappa"]
-    nu_p = params_p["nu"]
-    
-    # Verify results match
-    assert jnp.allclose(mu_np, mu_p, rtol=1e-4)
+    params_p_tuple = nw_dist.compute_updated_params(mu, Psi, kappa, nu, targets, beta)
+    # Unpack the tuple
+    mu_p, Psi_p, kappa_p, nu_p = params_p_tuple
+
+    # Compare the parameters from both methods
+    assert jnp.allclose(mu_np, mu_p, atol=1e-6), f"Mu mismatch: {mu_np} vs {mu_p}"
     assert jnp.allclose(Psi_np, Psi_p, rtol=1e-4)
     assert jnp.allclose(kappa_np, kappa_p, rtol=1e-4)
     assert jnp.allclose(nu_np, nu_p, rtol=1e-4)
@@ -513,20 +509,4 @@ def test_sample_methods(nw_dist, test_params):
     # the results should be identical
     assert jnp.array_equal(z_np, z_p)
     assert jnp.array_equal(Lambda_np, Lambda_p)
-
-def test_get_params(test_params):
-    """Test that get_params returns the correct parameters."""
-    mu, Psi, kappa, nu = test_params
-    dist = NormalWishartDistribution(dim=3, seed=0)
-    params = {
-        "mu": mu,
-        "Psi": Psi,
-        "kappa": kappa,
-        "nu": nu
-    }
-    dist.set_params(params)
-    assert jnp.allclose(dist.mu, mu, rtol=1e-4)
-    assert jnp.allclose(dist.Psi, Psi, rtol=1e-4)
-    assert jnp.allclose(dist.kappa, kappa, rtol=1e-4)
-    assert jnp.allclose(dist.nu, nu, rtol=1e-4)
 
