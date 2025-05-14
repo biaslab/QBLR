@@ -186,15 +186,21 @@ class NormalWishartDistribution(VariationalDistribution):
     def get_params(self):
         return dict(mu=self.mu, Psi=self.Psi, kappa=self.kappa, nu=self.nu)
 
-    def set_params(self, params):
-        self.mu = params["mu"]
-        self.Psi = params["Psi"]
-        self.kappa = params["kappa"]
-        self.nu = params["nu"]
+    def set_params(self, params:tuple):
+        self.mu = params[0]
+        self.Psi = params[1]
+        self.kappa = params[2]
+        self.nu = params[3]
+    
+    def get_var_params(self):
+        return dict(kappa=self.kappa, nu=self.nu)
+    
+    def open_params_dict(self, params:dict):
+        return params["mu"], params["Psi"], params["kappa"], params["nu"]
+    
+    def pack_params_dict(self, params):
+        return dict(mu=params[0], Psi=params[1], kappa=params[2], nu=params[3])
 
-    # ------------------------------------------------------------------
-    # QNG‑specific helpers ---------------------------------------------
-    # ------------------------------------------------------------------
     def compute_update_targets(
         self,
         f_vals,
@@ -737,6 +743,9 @@ class NormalWishartDistribution(VariationalDistribution):
 
         return z_samples, Lambda_samples
 
+    def get_params(self):
+        return self.mu, self.Psi, self.kappa, self.nu
+
     def compute_update_targets_with_params(
         self,
         mu,
@@ -961,12 +970,7 @@ class NormalWishartDistribution(VariationalDistribution):
         kappa_new = jnp.clip(kappa_new, 0.01, 1000.0)
         nu_new = jnp.clip(nu_new, self.dim - 1 + 1e-6, 1000.0)
 
-        return {
-            "mu": mu_new,
-            "Psi": Psi_new,
-            "kappa": kappa_new,
-            "nu": nu_new,
-        }
+        return mu_new, Psi_new, kappa_new, nu_new
 
 
 def natural_flatten_to_expectation_params_nw(lam_flat, d):

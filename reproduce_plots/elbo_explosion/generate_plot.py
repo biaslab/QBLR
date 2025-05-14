@@ -165,3 +165,5 @@ if __name__ == "__main__":
     # Simple side-by-side plot
     output_path = "reproduce_plots/elbo_explosion/plots/elbo_comparison"
     plot_elbos_side_by_side(csv_with_projection, csv_without_projection, output_path)
+
+    

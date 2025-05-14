@@ -98,8 +98,6 @@ class NaturalGradientVI(VariationalInference):
         beta,  # scalar DeviceArray
     ):
         """One NGVI step – *no* Python side‑effects in here!"""
-        mu, Psi, kappa, nu = params
-
         # IMPORTANT: Don't modify self.variational_dist inside jitted code
         # Instead, use the provided params directly
 
@@ -112,10 +110,7 @@ class NaturalGradientVI(VariationalInference):
         # Use the variational distribution functions directly with params
         # instead of setting them in the object
         z_batch, Λ_batch = self.variational_dist.sample_with_params(
-            mu,
-            Psi,
-            kappa,
-            nu,
+            *params,
             n_samples=S,
             key=subkey,
         )
@@ -140,10 +135,7 @@ class NaturalGradientVI(VariationalInference):
         # 3. natural‑gradient targets
         # ------------------------------------------------------------
         targets = self.variational_dist.compute_update_targets_with_params(
-            mu,
-            Psi,
-            kappa,
-            nu,
+            *params,
             f_vals=f_vals,
             grad_f=grad_f,
             hess_f=hess_f,
@@ -158,17 +150,14 @@ class NaturalGradientVI(VariationalInference):
         # Instead of calling natural_gradient_update which mutates state,
         # compute the updated parameters directly
         new_params = self.variational_dist.compute_updated_params(
-            mu,
-            Psi,
-            kappa,
-            nu,
+            *params,
             targets,
             beta,
         )
 
         # Split the key once per outer call
         return (
-            (new_params["mu"], new_params["Psi"], new_params["kappa"], new_params["nu"]),
+            new_params,
             key,
         )
 
@@ -183,14 +172,10 @@ class NaturalGradientVI(VariationalInference):
         beta       : float or DeviceArray
         """
         # Pack current variational parameters and call the jitted worker
-        param_tuple = (
-            self.variational_dist.mu,
-            self.variational_dist.Psi,
-            self.variational_dist.kappa,
-            self.variational_dist.nu,
-        )
-        (mu_new, Psi_new, kappa_new, nu_new), self.rng = self._single_update_step_impl(
-            param_tuple,
+        params = self.variational_dist.get_params()
+        params_tuple = self.variational_dist.open_params_dict(params)
+        new_params_tuple, self.rng = self._single_update_step_impl(
+            *params_tuple,
             self.rng,
             data_batch,
             jnp.asarray(N),  # make sure scalars are arrays inside jit
@@ -199,7 +184,7 @@ class NaturalGradientVI(VariationalInference):
 
         # Write them back to the distribution object
         self.variational_dist.set_params(
-            dict(mu=mu_new, Psi=Psi_new, kappa=kappa_new, nu=nu_new),
+            new_params_tuple
         )
         return self.variational_dist.get_params()
 

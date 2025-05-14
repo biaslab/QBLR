@@ -513,3 +513,20 @@ def test_sample_methods(nw_dist, test_params):
     # the results should be identical
     assert jnp.array_equal(z_np, z_p)
     assert jnp.array_equal(Lambda_np, Lambda_p)
+
+def test_get_params(test_params):
+    """Test that get_params returns the correct parameters."""
+    mu, Psi, kappa, nu = test_params
+    dist = NormalWishartDistribution(dim=3, seed=0)
+    params = {
+        "mu": mu,
+        "Psi": Psi,
+        "kappa": kappa,
+        "nu": nu
+    }
+    dist.set_params(params)
+    assert jnp.allclose(dist.mu, mu, rtol=1e-4)
+    assert jnp.allclose(dist.Psi, Psi, rtol=1e-4)
+    assert jnp.allclose(dist.kappa, kappa, rtol=1e-4)
+    assert jnp.allclose(dist.nu, nu, rtol=1e-4)
+
