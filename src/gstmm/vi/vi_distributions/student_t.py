@@ -1,6 +1,7 @@
 import jax
 import jax.numpy as jnp
 from jax import random
+import jax.scipy.stats
 from jax.scipy.special import gammaln, digamma
 
 from gstmm.vi.base import VariationalDistribution
@@ -100,6 +101,20 @@ class StudentTDistribution(VariationalDistribution):
         """
         return params_dict["mu"], params_dict["sigma"], params_dict["a"]
 
+    def pack_params_dict(self, params_tuple: tuple) -> dict:
+        """
+        Convert a tuple of parameters (mu, sigma, a) into a dictionary.
+
+        Args:
+            params_tuple: A tuple (mu, sigma, a).
+
+        Returns:
+            A dictionary {"mu": mu, "sigma": sigma, "a": a}.
+        """
+        if not isinstance(params_tuple, tuple) or len(params_tuple) != 3:
+            raise ValueError("Expected a 3-element tuple (mu, sigma, a) for pack_params_dict")
+        return {"mu": params_tuple[0], "sigma": params_tuple[1], "a": params_tuple[2]}
+
     def get_var_params(self) -> dict:
         return dict(a=self.a)
     
@@ -129,39 +144,115 @@ class StudentTDistribution(VariationalDistribution):
             w_samples = w_samples[0]
         else:
             keys_z = random.split(key_z, n_samples)
-            z_samples = random.vmap(sample_one)(w_samples, keys_z)
+            z_samples = jax.vmap(sample_one)(w_samples, keys_z)
+
+        return z_samples, w_samples
+
+    def sample_with_params(self, mu: jnp.ndarray, sigma: jnp.ndarray, a: float, n_samples: int = 1, key: random.PRNGKey = None):
+        """
+        Sample from the Student's t distribution with given parameters.
+        Pure function for use in JIT-compiled contexts.
+
+        Args:
+            mu: Mean parameter
+            sigma: Scale parameter (std dev)
+            a: Shape parameter
+            n_samples: Number of samples to generate
+            key: PRNG key for sampling
+
+        Returns:
+            Tuple of (z_samples, w_samples)
+            - z_samples: Parameter samples of shape (n_samples, dim) or (dim,) if n_samples=1
+            - w_samples: Auxiliary weight samples of shape (n_samples,) or scalar if n_samples=1
+        """
+        if key is None:
+            raise ValueError("PRNGKey must be provided for sample_with_params")
+
+        key_w, key_z = random.split(key)
+        dim = mu.shape[0]
+
+        # Sample w from inverse gamma IG(a,a) -> Gamma(a, rate=a)
+        # We sample from gamma and take reciprocal of x ~ Gamma(a, scale=1/a)
+        # So sample x ~ Gamma(a, 1), then w = 1/(x/a) = a/x
+        # Or, if w ~ IG(a,b), then 1/w ~ Gamma(a, 1/b). Here b=a. So 1/w ~ Gamma(a, 1/a)
+        # If we want w ~ IG(shape=a, scale=a) (as in Bishop PRML for Student-T scale mixture)
+        # then 1/w ~ Gamma(shape=a, rate=a).
+        # random.gamma samples from Gamma(shape, scale=1.0). To get rate 'a', scale should be '1/a'.
+        # So, sample g ~ Gamma(a, scale=1/a). Then w = 1/g.
+        
+        # Based on existing self.sample(): w_samples = random.gamma(key_w, self.a, (n_samples,)) / self.a
+        # then w_samples = 1.0 / w_samples.
+        # This means original 1/w_samples_intermediate ~ Gamma(a, scale=1/a).
+        # So w_samples_intermediate = random.gamma(key_w, a, shape=(n_samples,))
+        # w_samples = a / w_samples_intermediate
+
+        _w_intermediate = random.gamma(key_w, a, shape=(n_samples,)) 
+        w_samples = a / jnp.maximum(_w_intermediate, 1e-8) # Avoid division by zero
+
+        # Sample z from N(μ, w*Σ) where Σ = diag(sigma^2)
+        def sample_one_z(w_i, key_i_z):
+            noise = random.normal(key_i_z, (dim,))
+            return mu + jnp.sqrt(w_i) * sigma * noise
+
+        if n_samples == 1:
+            # Ensure w_samples is scalar if n_samples is 1 for consistency if used directly
+            w_s = w_samples[0] if hasattr(w_samples, '__len__') else w_samples
+            z_samples = sample_one_z(w_s, key_z)
+        else:
+            keys_z_vmap = random.split(key_z, n_samples)
+            z_samples = jax.vmap(sample_one_z)(w_samples, keys_z_vmap)
 
         return z_samples, w_samples
 
     def log_prob(self, z_samples, w_samples):
-        """Compute log probability of samples under the variational distribution.
+        """
+        Compute the log probability log q(z, w) = log q(z|w) + log q(w).
 
         Args:
-            z_samples: Parameter samples
-            w_samples: Auxiliary weight samples
+            z_samples: Samples of z, shape (n_samples, dim) or (dim,)
+            w_samples: Samples of w, shape (n_samples,) or scalar
 
         Returns:
-            Log probability: log q(z,w) = log q(z|w) + log q(w)
+            Log probability of the samples.
         """
+        # Ensure w_samples is at least 1D for vmap compatibility if needed
+        # if isinstance(w_samples, (float, int)) or (hasattr(w_samples, 'ndim') and w_samples.ndim == 0):
+        #     w_samples = jnp.array([w_samples])
+
         # Log q(z|w) - Gaussian with scaled covariance
         if z_samples.ndim > 1:  # Multiple samples
-            # Handle batch of samples with vmap
             log_q_z_given_w = jnp.sum(
-                random.vmap(
-                    lambda z_i, w_i: random.norm.logpdf(
+                jax.vmap(
+                    lambda z_i, w_i: jax.scipy.stats.multivariate_normal.logpdf(
                         z_i,
                         self.mu,
-                        jnp.sqrt(w_i) * self.sigma,
-                    ),
-                )(z_samples, w_samples),
+                        jnp.diag(self.sigma**2 / w_i),  # Covariance matrix for N(z_i | mu, sigma^2/w_i * I)
+                    )
+                )(z_samples, w_samples)
             )
         else:  # Single sample
-            log_q_z_given_w = random.norm.logpdf(z_samples, self.mu, jnp.sqrt(w_samples) * self.sigma)
+            log_q_z_given_w = jnp.sum(
+                jax.scipy.stats.multivariate_normal.logpdf(
+                    z_samples,
+                    self.mu,
+                    jnp.diag(self.sigma**2 / w_samples),  # Covariance matrix for N(z | mu, sigma^2/w * I)
+                )
+            )
 
         # Log q(w) - inverse gamma distribution
-        log_q_w = random.gamma.logpdf(1.0 / w_samples, self.a, scale=1.0 / self.a)
+        # Inverse Gamma IG(a,b) is equivalent to Gamma(a, 1/b) for 1/w
+        # So w ~ IG(a,b) means 1/w ~ Gamma(a, 1/b)
+        # Here, our 'a' parameter for Student-T is nu/2, and 'b' is also nu/2 for standard Student-T.
+        # The pdf of w ~ IG(nu/2, nu/2) is w^-(nu/2 -1) * exp(-nu/(2w))
+        # The pdf of 1/w ~ Gamma(nu/2, nu/2)
+        # jax.scipy.stats.gamma.logpdf(x, a, loc=0, scale=1) takes 'a' as shape, 'scale' as 1/rate
+        # So for 1/w ~ Gamma(self.a, self.a), we use shape=self.a, scale=1/self.a
+        log_q_w = jax.scipy.stats.gamma.logpdf(1.0 / w_samples, a=self.a, scale=1.0 / self.a)
 
-        # Total log probability
+        # Sum over samples if w_samples was a batch
+        if hasattr(w_samples, 'ndim') and w_samples.ndim > 0 and w_samples.shape[0] > 1:
+            log_q_w = jnp.sum(log_q_w)
+
         return log_q_z_given_w + log_q_w
 
     def compute_update_targets(
@@ -284,3 +375,156 @@ class StudentTDistribution(VariationalDistribution):
         self.set_params(new_params)
 
         return self.get_params()
+
+    def compute_update_targets_with_params(
+        self,
+        mu_curr: jnp.ndarray,      # Current mu
+        sigma_curr: jnp.ndarray,  # Current sigma
+        a_curr: float,            # Current a
+        f_vals: jnp.ndarray,      # fn(z) for a batch of S samples (S,)
+        grad_f: jnp.ndarray,      # Gradient of fn(z) for each sample (S, D)
+        hess_f: jnp.ndarray,      # Diagonal Hessian of fn(z) for each sample (S, D)
+        N: int,                   # Total dataset size
+        z_batch: jnp.ndarray,     # Parameter samples (S, D)
+        Lambda_batch: jnp.ndarray, # Auxiliary data from sampling, will be w_samples (S,)
+        stability_eps: float = 1e-6,
+        gradient_clip: float = 100.0,
+    ):
+        """
+        Compute target parameter values for natural gradient update, JIT-compatible version.
+        This method is designed to be vmapped if called with batches of z_batch and Lambda_batch.
+        However, the NaturalGradientVI vmaps the call to model.compute_fn_with_derivatives,
+        so this function will receive batches for f_vals, grad_f, hess_f, z_batch, Lambda_batch.
+        The targets should be calculated based on these batches (e.g. by taking means).
+
+        Args:
+            mu_curr: Current mean parameter
+            sigma_curr: Current sigma parameter
+            a_curr: Current a parameter
+            f_vals: Values of fn(z) for each sample in the batch (S,)
+            grad_f: Gradients of fn(z) for each sample (S, D)
+            hess_f: Diagonal Hessians of fn(z) for each sample (S, D)
+            N: Total dataset size
+            z_batch: Batch of parameter samples z (S, D)
+            Lambda_batch: Batch of auxiliary weight samples w (S,). Renamed for generic VI interface.
+            stability_eps: Small constant for numerical stability
+            gradient_clip: Value to clip gradients and updates
+
+        Returns:
+            Dictionary of target parameter values: {'target_mu', 'target_inv_sigma_sq', 'target_a'}
+        """
+        w_batch = Lambda_batch # For clarity, as Lambda_batch is w_samples for StudentT
+
+        # Ensure current parameters are stable
+        mu_stable = mu_curr # mu is generally stable
+        sigma_stable = jnp.maximum(sigma_curr, stability_eps)
+        a_stable = jnp.maximum(a_curr, 1.01) # a must be > 1 for some derivations
+        inv_sigma_sq_stable = 1.0 / (sigma_stable**2)
+
+        # --- Input Validation and Clipping for batch data ---
+        w_batch = jnp.clip(w_batch, stability_eps, 1.0 / stability_eps)
+        grad_f = jnp.clip(grad_f, -gradient_clip, gradient_clip) # (S,D)
+        hess_f = jnp.clip(hess_f, -gradient_clip, gradient_clip) # (S,D)
+
+        # --- Compute Averaged Intermediate Terms (u, delta) over the batch ---
+        # u_s = (1/ (a-1+D/2)) * (a + 0.5 * sum_d ((z_sd - mu_d)/sigma_d)^2)
+        # E_q[u] is needed for some updates.
+        # The natural gradient paper by Lin (A.30) uses E_q[1/w] and E_q[z_i/w_i]
+        # This corresponds to taking expectations over q(w) and q(z|w).
+        # The terms here match the original single-sample `compute_update_targets`.
+        # We need to average the effect of these terms over the S samples.
+
+        # For target_inv_sigma_sq: E_q[ (fn_hessian_d / w_s) ] + 1/N (element-wise for d)
+        # Average (fn_hessian_d / w_s) over samples s.
+        # hess_f is (S,D), w_batch is (S,). Need (S,D) / (S,1) essentially.
+        avg_hess_div_w = jnp.mean(hess_f / w_batch[:, None], axis=0)
+        target_inv_sigma_sq = avg_hess_div_w + (self.prior_a0 / (N * a_stable)) # Regularizer from Lin A.30 for 1/sigma^2
+                                                                          # Original had 1/N, Lin has prior term. Let's use Lin for NG.
+                                                                          # Lin: E[1/w_s] H_dd + 2 a_0 / (N alpha_0) (alpha_0 is 'a')
+                                                                          # Assuming E[1/w] is approximated by 1/w_s from sample.
+                                                                          # Using self.prior_a0 as the prior for a.
+        # For target_mu: E_q[ (fn_grad_d / w_s) ] + mu_d / (N * w_s) is not quite right from Lin.
+        # Lin A.30: E_q[1/w_s grad_d] + E_q[1/w_s] mu_d/N
+        avg_grad_div_w = jnp.mean(grad_f / w_batch[:, None], axis=0)
+        avg_inv_w = jnp.mean(1.0 / w_batch, axis=0)
+        # Original code: update_mu_direction = fn_grad + mu_old / N. Averaged: avg(fn_grad) + mu_curr/N.
+        # Lin (A.30): target_mu_d = mu_d - sigma_d^2 * ( E[grad_d/w] + E[1/w] * mu_d / N )
+        # This is a target for mu, not an update direction for d_mu.
+        target_mu = mu_stable - sigma_stable**2 * (avg_grad_div_w + avg_inv_w * mu_stable / N)
+
+        # For target_a (alpha in Lin's paper)
+        # Lin A.30: target_alpha = alpha_0/N + (1 - 1/N)alpha - (1/2)E_q[sum_d H_dd sigma_d^2]
+        # This is a direct update to 'a'.
+        # hess_f is diagonal, sum_d H_dd sigma_d^2 is sum(hess_f * sigma_stable**2, axis=1) which is (S,)
+        sum_H_ss_sigmasq = jnp.sum(hess_f * sigma_stable[None,:]**2, axis=1) # (S,)
+        avg_sum_H_ss_sigmasq = jnp.mean(sum_H_ss_sigmasq, axis=0) # scalar
+        target_a = self.prior_a0/N + (1 - 1/N)*a_stable - 0.5 * avg_sum_H_ss_sigmasq
+
+        # Clipping targets for stability
+        target_mu = jnp.clip(target_mu, mu_stable - gradient_clip, mu_stable + gradient_clip)
+        target_inv_sigma_sq = jnp.maximum(target_inv_sigma_sq, stability_eps)
+        target_a = jnp.maximum(target_a, stability_eps) # a can be small but positive
+
+        return {
+            "target_mu": target_mu,
+            "target_inv_sigma_sq": target_inv_sigma_sq, # This is target for 1/sigma^2
+            "target_a": target_a,
+        }
+
+    def compute_updated_params(
+        self,
+        mu_curr: jnp.ndarray,      # Current mu
+        sigma_curr: jnp.ndarray,  # Current sigma
+        a_curr: float,            # Current a
+        targets: dict,            # Dictionary from compute_update_targets_with_params
+        beta: float,              # Learning rate
+        stability_eps: float = 1e-6
+    ):
+        """
+        Compute updated parameters based on targets and learning rate (beta).
+        This is a JIT-compatible pure function.
+
+        Args:
+            mu_curr: Current mean parameter
+            sigma_curr: Current sigma parameter
+            a_curr: Current a parameter
+            targets: Dictionary containing target values:
+                     {'target_mu', 'target_inv_sigma_sq', 'target_a'}
+            beta: Learning rate / step size
+            stability_eps: Small constant for numerical stability
+
+        Returns:
+            Tuple of updated parameters: (mu_new, sigma_new, a_new)
+        """
+        # Extract targets
+        target_mu = targets["target_mu"]
+        target_inv_sigma_sq = targets["target_inv_sigma_sq"]
+        target_a = targets["target_a"]
+
+        # Ensure current parameters are stable for update calculation
+        mu_stable = mu_curr
+        sigma_stable = jnp.maximum(sigma_curr, stability_eps)
+        a_stable = jnp.maximum(a_curr, stability_eps) # a can be small but positive
+        inv_sigma_sq_stable = 1.0 / (sigma_stable**2)
+
+        # Update mu: standard gradient descent step towards target_mu
+        # target_mu is already the direct target, not a gradient.
+        mu_new = (1 - beta) * mu_stable + beta * target_mu
+
+        # Update sigma (via 1/sigma^2)
+        # target_inv_sigma_sq is the target for 1/sigma^2
+        inv_sigma_sq_new = (1 - beta) * inv_sigma_sq_stable + beta * target_inv_sigma_sq
+        inv_sigma_sq_new = jnp.maximum(inv_sigma_sq_new, stability_eps) # Ensure positivity
+        sigma_new = 1.0 / jnp.sqrt(inv_sigma_sq_new)
+
+        # Update a: standard gradient descent step towards target_a
+        # target_a is already the direct target for 'a'
+        a_new = (1 - beta) * a_stable + beta * target_a
+        a_new = jnp.maximum(a_new, stability_eps) # Ensure a is positive, Lin requires a > 0
+
+        # Clip for final parameter stability (optional, as targets were also clipped)
+        # mu_new = jnp.clip(mu_new, -100.0, 100.0) # Example clip range
+        # sigma_new = jnp.clip(sigma_new, stability_eps, 100.0)
+        # a_new = jnp.clip(a_new, stability_eps, 100.0)
+
+        return mu_new, sigma_new, a_new
