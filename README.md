@@ -1,4 +1,4 @@
-# Bayesian Logistic Regression
+# Repository to implement The Quotient Bayesian Learning Rule
 
 This repository implements Bayesian Logistic Regression using two approaches:
 1. Student's t variational approximation with natural gradient variational inference (based on the work of Lin et al.)
