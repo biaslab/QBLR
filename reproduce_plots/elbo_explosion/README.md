@@ -10,7 +10,7 @@ It can be recreated by running the `bayesian_logistic_nw.py` script with the `sk
 
 ```bash
 python bayesian_logistic_nw.py --dataset breast_cancer --epochs 8000 --batch_size 50 --beta 1.5e-4
-python bayesian_logistic_nw.py --dataset breast_cancer --epochs 8000 --batch_size 50 --beta 1.5e-4 --skip_horizontal_space_projection           
+python bayesian_logistic_nw.py --dataset breast_cancer --epochs 8000 --batch_size 50 --beta 1.5e-4 --skip_horizontal_space_projection
 ```
 
 ## Files
@@ -79,10 +79,10 @@ from generate_plot import plot_elbos_side_by_side
 from combine_plots import create_paper_figure
 
 # Use with your own parameters
-plot_elbos_side_by_side("path/to/data1.csv", "path/to/data2.csv", 
-                        "custom_output", 
+plot_elbos_side_by_side("path/to/data1.csv", "path/to/data2.csv",
+                        "custom_output",
                         title1="My Custom Title 1",
                         title2="My Custom Title 2")
 ```
 
-All plots are saved in both PNG (bitmap) and PDF (vector) formats for maximum flexibility in publication. 
+All plots are saved in both PNG (bitmap) and PDF (vector) formats for maximum flexibility in publication.

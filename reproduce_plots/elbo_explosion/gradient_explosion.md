@@ -14,10 +14,3 @@ However with horizontal space projection, the gradient is much smaller and the E
 ```
 python bayesian_logistic_nw.py --dataset breast_cancer --epochs 8000 --batch_size 50 --beta 1.5e-4
 ```
-
-
-
-
-
-
-

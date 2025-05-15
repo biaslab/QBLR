@@ -1,6 +1,8 @@
 class VariationalDistribution:
     """Base class for variational distributions"""
 
+    kl_sign = 1
+
     def sample(self, n_samples=1):
         """Sample from the variational distribution.
 

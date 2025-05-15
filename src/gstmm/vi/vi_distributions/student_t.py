@@ -1,8 +1,8 @@
 import jax
 import jax.numpy as jnp
-from jax import random
 import jax.scipy.stats
-from jax.scipy.special import gammaln, digamma
+from jax import random
+from jax.scipy.special import digamma, gammaln
 
 from gstmm.vi.base import VariationalDistribution
 
@@ -12,7 +12,9 @@ class StudentTDistribution(VariationalDistribution):
     Student's t variational distribution implemented as scale-mixture of Gaussians
     with specific natural gradient update as per Lin et al.
     """
+
     grad_sign = +1  # Use positive gradient/Hessian for NG updates
+    kl_sign = 1  # Use negative KL divergence for NG updates
 
     def __init__(self, dim, prior_a0=3.0, seed=0):
         """
@@ -28,10 +30,10 @@ class StudentTDistribution(VariationalDistribution):
         self.key = random.PRNGKey(seed)
 
         # Initialize intrinsic parameters
-        # self.mu = random.normal(self.key, (dim,)) * 0.01 
+        # self.mu = random.normal(self.key, (dim,)) * 0.01
         # self.sigma = jnp.ones(dim) * 0.1
         # self.a = prior_a0
-        self._initialize_params() # Call the original initializer
+        self._initialize_params()  # Call the original initializer
 
         # Vadam parameters (if you intend to keep Vadam specific to StudentT)
         self.m = None
@@ -50,7 +52,7 @@ class StudentTDistribution(VariationalDistribution):
         self.key, mu_key = random.split(self.key)
         self.mu = random.normal(mu_key, (self.dim,)) * 0.01
         self.sigma = jnp.ones((self.dim,)) * 0.1
-        self.a = jnp.maximum(self.prior_a0, 1.1) # Ensure a >= 1.1
+        self.a = jnp.maximum(self.prior_a0, 1.1)  # Ensure a >= 1.1
 
     def _initialize_vadam(self):
         """Initialize Vadam parameters"""
@@ -83,7 +85,9 @@ class StudentTDistribution(VariationalDistribution):
         if not isinstance(params, tuple):
             raise TypeError(f"Expected a tuple for params, got {type(params)}")
         if len(params) != 3:
-            raise ValueError(f"Expected a 3-element tuple (mu, sigma, a), got {len(params)} elements")
+            raise ValueError(
+                f"Expected a 3-element tuple (mu, sigma, a), got {len(params)} elements"
+            )
         self.mu = params[0]
         self.sigma = params[1]
         self.a = params[2]
@@ -118,7 +122,7 @@ class StudentTDistribution(VariationalDistribution):
 
     def get_var_params(self) -> dict:
         return dict(a=self.a)
-    
+
     def sample(self, n_samples=1, key=None):
         """Sample from the Student's t variational distribution.
 
@@ -153,7 +157,14 @@ class StudentTDistribution(VariationalDistribution):
 
         return z_samples, w_samples
 
-    def sample_with_params(self, mu: jnp.ndarray, sigma: jnp.ndarray, a: float, n_samples: int = 1, key: random.PRNGKey = None):
+    def sample_with_params(
+        self,
+        mu: jnp.ndarray,
+        sigma: jnp.ndarray,
+        a: float,
+        n_samples: int = 1,
+        key: random.PRNGKey = None,
+    ):
         """
         Sample from the Student's t distribution with given parameters.
         Pure function for use in JIT-compiled contexts.
@@ -192,7 +203,7 @@ class StudentTDistribution(VariationalDistribution):
 
         if n_samples == 1:
             # Ensure w_samples is scalar if n_samples is 1 for consistency if used directly
-            w_s = w_samples[0] if hasattr(w_samples, '__len__') else w_samples
+            w_s = w_samples[0] if hasattr(w_samples, "__len__") else w_samples
             z_samples = sample_one_z(w_s, key_z)
         else:
             keys_z_vmap = random.split(key_z, n_samples)
@@ -222,17 +233,21 @@ class StudentTDistribution(VariationalDistribution):
                     lambda z_i, w_i: jax.scipy.stats.multivariate_normal.logpdf(
                         z_i,
                         self.mu,
-                        jnp.diag(self.sigma**2 / w_i),  # Covariance matrix for N(z_i | mu, sigma^2/w_i * I)
-                    )
-                )(z_samples, w_samples)
+                        jnp.diag(
+                            self.sigma**2 / w_i
+                        ),  # Covariance matrix for N(z_i | mu, sigma^2/w_i * I)
+                    ),
+                )(z_samples, w_samples),
             )
         else:  # Single sample
             log_q_z_given_w = jnp.sum(
                 jax.scipy.stats.multivariate_normal.logpdf(
                     z_samples,
                     self.mu,
-                    jnp.diag(self.sigma**2 / w_samples),  # Covariance matrix for N(z | mu, sigma^2/w * I)
-                )
+                    jnp.diag(
+                        self.sigma**2 / w_samples
+                    ),  # Covariance matrix for N(z | mu, sigma^2/w * I)
+                ),
             )
 
         # Log q(w) - inverse gamma distribution
@@ -247,7 +262,7 @@ class StudentTDistribution(VariationalDistribution):
         log_q_w = jax.scipy.stats.gamma.logpdf(w_samples, a=self.a, scale=1.0)
 
         # Sum over samples if w_samples was a batch
-        if hasattr(w_samples, 'ndim') and w_samples.ndim > 0 and w_samples.shape[0] > 1:
+        if hasattr(w_samples, "ndim") and w_samples.ndim > 0 and w_samples.shape[0] > 1:
             log_q_w = jnp.sum(log_q_w)
 
         return log_q_z_given_w + log_q_w
@@ -282,11 +297,11 @@ class StudentTDistribution(VariationalDistribution):
         # Use current parameters safely
         mu_old = self.mu
         sigma_old = jnp.maximum(self.sigma, stability_eps)
-        a_old = jnp.maximum(self.a, 1.1) # Ensure a_old >= 1.1
+        a_old = jnp.maximum(self.a, 1.1)  # Ensure a_old >= 1.1
         inv_sigma_sq_old = 1.0 / (sigma_old**2)
 
         # --- Input Validation and Clipping ---
-        w = jnp.clip(w, 1e-6, 1e2) # Corrected clipping for w
+        w = jnp.clip(w, 1e-6, 1e2)  # Corrected clipping for w
         fn_grad = jnp.clip(fn_grad, -gradient_clip, gradient_clip)
         fn_hessian = jnp.clip(fn_hessian, -gradient_clip, gradient_clip)
 
@@ -308,7 +323,7 @@ class StudentTDistribution(VariationalDistribution):
         # safe_denom_delta = jnp.maximum(2 * (1 - w), stability_eps)
         # Corrected as per user suggestion:
         safe_denom_delta = jnp.maximum(2 * w * (1.0 - w), stability_eps)
-        delta = N * w**2 / safe_denom_delta # Effectively N * w / (2 * (1-w))
+        delta = N * w**2 / safe_denom_delta  # Effectively N * w / (2 * (1-w))
         delta = jnp.clip(delta, stability_eps, 1.0 / stability_eps)
         # --- End Intermediate Terms ---
 
@@ -328,7 +343,7 @@ class StudentTDistribution(VariationalDistribution):
 
         # Clip targets for safety
         target_inv_sigma_sq = jnp.maximum(target_inv_sigma_sq, stability_eps)
-        target_a = jnp.maximum(target_a, 1.1) # Corrected clipping for target_a
+        target_a = jnp.maximum(target_a, 1.1)  # Corrected clipping for target_a
 
         return {
             "target_mu": target_mu,
@@ -351,7 +366,7 @@ class StudentTDistribution(VariationalDistribution):
         # Apply EMA update using averaged targets
         mu_old = self.mu
         inv_sigma_sq_old = 1.0 / jnp.maximum(self.sigma**2, stability_eps)
-        a_old = jnp.maximum(self.a, 1.1) # Ensure a_old >= 1.1
+        a_old = jnp.maximum(self.a, 1.1)  # Ensure a_old >= 1.1
 
         # Update mu: target_mu already incorporates the gradient step direction
         # We interpolate between old mu and the average target mu
@@ -362,7 +377,7 @@ class StudentTDistribution(VariationalDistribution):
 
         a_new = (1 - beta) * a_old + beta * avg_targets["target_a"]
         # a_new = jnp.maximum(a_new, 1.01) # Already handled in set_params -> now handled before set_params
-        a_new = jnp.maximum(a_new, 1.1) # Ensure a_new >= 1.1
+        a_new = jnp.maximum(a_new, 1.1)  # Ensure a_new >= 1.1
 
         # Set updated parameters (set_params handles final clipping/validation)
         new_params_dict = {
@@ -380,15 +395,15 @@ class StudentTDistribution(VariationalDistribution):
 
     def compute_update_targets_with_params(
         self,
-        mu_curr: jnp.ndarray,      # Current mu
+        mu_curr: jnp.ndarray,  # Current mu
         sigma_curr: jnp.ndarray,  # Current sigma
-        a_curr: float,            # Current a
-        f_vals: jnp.ndarray,      # fn(z) for a batch of S samples (S,)
-        grad_f: jnp.ndarray,      # Gradient of fn(z) for each sample (S, D)
-        hess_f: jnp.ndarray,      # Diagonal Hessian of fn(z) for each sample (S, D)
-        N: int,                   # Total dataset size
-        z_batch: jnp.ndarray,     # Parameter samples (S, D)
-        Lambda_batch: jnp.ndarray, # Auxiliary data from sampling, will be w_samples (S,)
+        a_curr: float,  # Current a
+        f_vals: jnp.ndarray,  # fn(z) for a batch of S samples (S,)
+        grad_f: jnp.ndarray,  # Gradient of fn(z) for each sample (S, D)
+        hess_f: jnp.ndarray,  # Diagonal Hessian of fn(z) for each sample (S, D)
+        N: int,  # Total dataset size
+        z_batch: jnp.ndarray,  # Parameter samples (S, D)
+        Lambda_batch: jnp.ndarray,  # Auxiliary data from sampling, will be w_samples (S,)
         stability_eps: float = 1e-6,
         gradient_clip: float = 100.0,
     ):
@@ -415,18 +430,18 @@ class StudentTDistribution(VariationalDistribution):
         Returns:
             Dictionary of target parameter values: {'target_mu', 'target_inv_sigma_sq', 'target_a'}
         """
-        w_batch = Lambda_batch # For clarity, as Lambda_batch is w_samples for StudentT
+        w_batch = Lambda_batch  # For clarity, as Lambda_batch is w_samples for StudentT
 
         # Ensure current parameters are stable
-        mu_stable = mu_curr # mu is generally stable
+        mu_stable = mu_curr  # mu is generally stable
         sigma_stable = jnp.maximum(sigma_curr, stability_eps)
-        a_stable = jnp.maximum(a_curr, 1.1) # Ensure a_stable >= 1.1
+        a_stable = jnp.maximum(a_curr, 1.1)  # Ensure a_stable >= 1.1
         inv_sigma_sq_stable = 1.0 / (sigma_stable**2)
 
         # --- Input Validation and Clipping for batch data ---
-        w_batch = jnp.clip(w_batch, 1e-6, 1e2) # Corrected clipping for w_batch
-        grad_f = jnp.clip(grad_f, -gradient_clip, gradient_clip) # (S,D)
-        hess_f = jnp.clip(hess_f, -gradient_clip, gradient_clip) # (S,D)
+        w_batch = jnp.clip(w_batch, 1e-6, 1e2)  # Corrected clipping for w_batch
+        grad_f = jnp.clip(grad_f, -gradient_clip, gradient_clip)  # (S,D)
+        hess_f = jnp.clip(hess_f, -gradient_clip, gradient_clip)  # (S,D)
 
         # --- Compute Averaged Intermediate Terms (u, delta) over the batch ---
         # u_s = (1/ (a-1+D/2)) * (a + 0.5 * sum_d ((z_sd - mu_d)/sigma_d)^2)
@@ -440,11 +455,13 @@ class StudentTDistribution(VariationalDistribution):
         # Average (fn_hessian_d / w_s) over samples s.
         # hess_f is (S,D), w_batch is (S,). Need (S,D) / (S,1) essentially.
         avg_hess_div_w = jnp.mean(hess_f / w_batch[:, None], axis=0)
-        target_inv_sigma_sq = avg_hess_div_w + (self.prior_a0 / (N * a_stable)) # Regularizer from Lin A.30 for 1/sigma^2
-                                                                          # Original had 1/N, Lin has prior term. Let's use Lin for NG.
-                                                                          # Lin: E[1/w_s] H_dd + 2 a_0 / (N alpha_0) (alpha_0 is 'a')
-                                                                          # Assuming E[1/w] is approximated by 1/w_s from sample.
-                                                                          # Using self.prior_a0 as the prior for a.
+        target_inv_sigma_sq = avg_hess_div_w + (
+            self.prior_a0 / (N * a_stable)
+        )  # Regularizer from Lin A.30 for 1/sigma^2
+        # Original had 1/N, Lin has prior term. Let's use Lin for NG.
+        # Lin: E[1/w_s] H_dd + 2 a_0 / (N alpha_0) (alpha_0 is 'a')
+        # Assuming E[1/w] is approximated by 1/w_s from sample.
+        # Using self.prior_a0 as the prior for a.
         # For target_mu: E_q[ (fn_grad_d / w_s) ] + mu_d / (N * w_s) is not quite right from Lin.
         # Lin A.30: E_q[1/w_s grad_d] + E_q[1/w_s] mu_d/N
         avg_grad_div_w = jnp.mean(grad_f / w_batch[:, None], axis=0)
@@ -458,29 +475,29 @@ class StudentTDistribution(VariationalDistribution):
         # Lin A.30: target_alpha = alpha_0/N + (1 - 1/N)alpha - (1/2)E_q[sum_d H_dd sigma_d^2]
         # This is a direct update to 'a'.
         # hess_f is diagonal, sum_d H_dd sigma_d^2 is sum(hess_f * sigma_stable**2, axis=1) which is (S,)
-        sum_H_ss_sigmasq = jnp.sum(hess_f * sigma_stable[None,:]**2, axis=1) # (S,)
-        avg_sum_H_ss_sigmasq = jnp.mean(sum_H_ss_sigmasq, axis=0) # scalar
-        target_a = self.prior_a0/N + (1 - 1/N)*a_stable - 0.5 * avg_sum_H_ss_sigmasq
+        sum_H_ss_sigmasq = jnp.sum(hess_f * sigma_stable[None, :] ** 2, axis=1)  # (S,)
+        avg_sum_H_ss_sigmasq = jnp.mean(sum_H_ss_sigmasq, axis=0)  # scalar
+        target_a = self.prior_a0 / N + (1 - 1 / N) * a_stable - 0.5 * avg_sum_H_ss_sigmasq
 
         # Clipping targets for stability
         target_mu = jnp.clip(target_mu, mu_stable - gradient_clip, mu_stable + gradient_clip)
         target_inv_sigma_sq = jnp.maximum(target_inv_sigma_sq, stability_eps)
-        target_a = jnp.maximum(target_a, 1.1) # Ensure target_a >= 1.1
+        target_a = jnp.maximum(target_a, 1.1)  # Ensure target_a >= 1.1
 
         return {
             "target_mu": target_mu,
-            "target_inv_sigma_sq": target_inv_sigma_sq, # This is target for 1/sigma^2
+            "target_inv_sigma_sq": target_inv_sigma_sq,  # This is target for 1/sigma^2
             "target_a": target_a,
         }
 
     def compute_updated_params(
         self,
-        mu_curr: jnp.ndarray,      # Current mu
+        mu_curr: jnp.ndarray,  # Current mu
         sigma_curr: jnp.ndarray,  # Current sigma
-        a_curr: float,            # Current a
-        targets: dict,            # Dictionary from compute_update_targets_with_params
-        beta: float,              # Learning rate
-        stability_eps: float = 1e-6
+        a_curr: float,  # Current a
+        targets: dict,  # Dictionary from compute_update_targets_with_params
+        beta: float,  # Learning rate
+        stability_eps: float = 1e-6,
     ):
         """
         Compute updated parameters based on targets and learning rate (beta).
@@ -506,7 +523,7 @@ class StudentTDistribution(VariationalDistribution):
         # Ensure current parameters are stable for update calculation
         mu_stable = mu_curr
         sigma_stable = jnp.maximum(sigma_curr, stability_eps)
-        a_stable = jnp.maximum(a_curr, 1.1) # Ensure a_stable >= 1.1
+        a_stable = jnp.maximum(a_curr, 1.1)  # Ensure a_stable >= 1.1
         inv_sigma_sq_stable = 1.0 / (sigma_stable**2)
 
         # Update mu: standard gradient descent step towards target_mu
@@ -516,13 +533,13 @@ class StudentTDistribution(VariationalDistribution):
         # Update sigma (via 1/sigma^2)
         # target_inv_sigma_sq is the target for 1/sigma^2
         inv_sigma_sq_new = (1 - beta) * inv_sigma_sq_stable + beta * target_inv_sigma_sq
-        inv_sigma_sq_new = jnp.maximum(inv_sigma_sq_new, stability_eps) # Ensure positivity
+        inv_sigma_sq_new = jnp.maximum(inv_sigma_sq_new, stability_eps)  # Ensure positivity
         sigma_new = 1.0 / jnp.sqrt(inv_sigma_sq_new)
 
         # Update a: standard gradient descent step towards target_a
         # target_a is already the direct target for 'a'
         a_new = (1 - beta) * a_stable + beta * target_a
-        a_new = jnp.clip(a_new, 1.1, None) # Ensure a_new >= 1.1 and no upper bound
+        a_new = jnp.clip(a_new, 1.1, None)  # Ensure a_new >= 1.1 and no upper bound
 
         # Clip for final parameter stability (optional, as targets were also clipped)
         # mu_new = jnp.clip(mu_new, -100.0, 100.0) # Example clip range
