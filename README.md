@@ -18,6 +18,8 @@ make test
 
 ## Usage
 
+To run main experiment file just do `python run_vi_comparison.py`
+
 ### Student's t Implementation
 
 1. **Default run with synthetic data**:
