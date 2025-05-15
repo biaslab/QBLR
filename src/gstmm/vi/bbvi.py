@@ -43,7 +43,7 @@ class BBVI:
             new_params = tuple(p + beta * g for p, g in zip(params, grads))
             mu, sigma, a = new_params
             sigma = jnp.maximum(sigma, 1e-6)
-            a = jnp.maximum(a, 2.5)
+            a = jnp.maximum(a, 1.1)
             new_params = (mu, sigma, a)
             return new_params, elbo
 

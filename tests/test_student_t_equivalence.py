@@ -106,6 +106,7 @@ def test_normal_wishart_scale_invariance_fixed_seed():
     n_samples    = 500
     init_seed    = 42
     sample_seed  = 43
+    verbose      = False
 
     mu  = jnp.array([1.0, -0.5])
     nu  = dim + 5.0
@@ -172,15 +173,16 @@ def test_normal_wishart_scale_invariance_fixed_seed():
     # --------------------------------------------------------------- #
     colours = ["blue", "red", "green", "orange"]
     markers = ["o", "x", "+", "s"]
+    
+    if verbose:
+        plt.figure(figsize=(8, 7))
+        for i, (κ, zs) in enumerate(zip(kappas, z_samples)):
+            plt.scatter(zs[:100, 0], zs[:100, 1],
+                        label=f"κ={κ}", c=colours[i], marker=markers[i],
+                        s=40, alpha=0.6)
 
-    plt.figure(figsize=(8, 7))
-    for i, (κ, zs) in enumerate(zip(kappas, z_samples)):
-        plt.scatter(zs[:100, 0], zs[:100, 1],
-                    label=f"κ={κ}", c=colours[i], marker=markers[i],
-                    s=40, alpha=0.6)
-
-    plt.title("Normal‑Wishart, κΨ constant – fixed‑seed scatter")
-    plt.xlabel("dim 0"); plt.ylabel("dim 1")
-    plt.legend(); plt.grid(alpha=0.3)
-    plt.tight_layout()
-    plt.savefig("fixed_seed_samples_comparison.png")
+        plt.title("Normal‑Wishart, κΨ constant – fixed‑seed scatter")
+        plt.xlabel("dim 0"); plt.ylabel("dim 1")
+        plt.legend(); plt.grid(alpha=0.3)
+        plt.tight_layout()
+        plt.savefig("fixed_seed_samples_comparison.png")
