@@ -25,7 +25,7 @@ class BBVI:
         # ELBO: E_q[log p(z, x) - log q(z, w)]
         return jnp.mean(logp - logq)
 
-    def fit(self, data, n_epochs=100, batch_size=32, beta=0.01, n_samples=10, how="noscore", seed=0, verbose=True):
+    def fit(self, data, n_epochs=100, batch_size=32, beta=0.001, n_samples=10, how="noscore", seed=0, verbose=True):
         # data: (x, y)
         # how: only "noscore" supported for now
         params_dict = self.variational_dist.get_params()
@@ -41,6 +41,10 @@ class BBVI:
             elbo, grads = jax.value_and_grad(self.elbo_noscore)(params, batch, key, n_samples)
             # SGD update
             new_params = tuple(p + beta * g for p, g in zip(params, grads))
+            mu, sigma, a = new_params
+            sigma = jnp.maximum(sigma, 1e-6)
+            a = jnp.maximum(a, 2.5)
+            new_params = (mu, sigma, a)
             return new_params, elbo
 
         for epoch in range(n_epochs):
@@ -55,5 +59,8 @@ class BBVI:
             elbo_history.append(float(elbo))
             if verbose and (epoch % 10 == 0 or epoch == n_epochs - 1):
                 print(f"Epoch {epoch+1}/{n_epochs} | ELBO: {elbo:.4f}")
+            if not np.isfinite(elbo):
+                print(f"Non-finite ELBO at epoch {epoch+1}: {elbo}")
+                break
         self.variational_dist.set_params(params)
         return elbo_history
