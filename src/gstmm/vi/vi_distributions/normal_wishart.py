@@ -4,8 +4,8 @@ from jax import random
 from jax.scipy.special import digamma  # trigamma via jax.scipy.special.polygamma(1, x)
 
 from gstmm.vi.base import VariationalDistribution
-from gstmm.vi.vi_distributions.utils import pack, unpack
-from gstmm.vi.vi_distributions.utils import _F_times
+from gstmm.vi.vi_distributions.utils import _F_times, pack, unpack
+
 
 def mvdigamma(t, d):
     """
@@ -32,9 +32,21 @@ class NormalWishartDistribution(VariationalDistribution):
     The distribution is defined as:
     q(μ,Λ) = N(μ|m,(κΛ)^(-1)) * W(Λ|ν,Ψ)
     """
-    grad_sign = 1  # Use negative gradient/Hessian for NG updates
 
-    def __init__(self, dim, mu0=None, Psi0=None, kappa0=0.01, nu0=None, seed=0, clip_z=15.0, skip_horizontal_space_projection=False):
+    grad_sign = 1  # Use negative gradient/Hessian for NG updates
+    kl_sign = -1  # Use negative KL divergence for NG updates
+
+    def __init__(
+        self,
+        dim,
+        mu0=None,
+        Psi0=None,
+        kappa0=0.01,
+        nu0=None,
+        seed=0,
+        clip_z=15.0,
+        skip_horizontal_space_projection=False,
+    ):
         """
         Initialize the Normal-Wishart distribution.
 
@@ -59,7 +71,9 @@ class NormalWishartDistribution(VariationalDistribution):
         self.clip_z = clip_z
         self.skip_horizontal_space_projection = skip_horizontal_space_projection
 
-        print(f"NormalWishartDistribution skip_horizontal_space_projection: {self.skip_horizontal_space_projection}")
+        print(
+            f"NormalWishartDistribution skip_horizontal_space_projection: {self.skip_horizontal_space_projection}"
+        )
 
         # Initialize PRNG key
         self.prng = random.PRNGKey(seed)
@@ -196,16 +210,18 @@ class NormalWishartDistribution(VariationalDistribution):
         if not isinstance(params, tuple):
             raise TypeError(f"Expected a tuple for params, got {type(params)}")
         if len(params) != 4:
-            raise ValueError(f"Expected a 4-element tuple (mu, Psi, kappa, nu), got {len(params)} elements")
-        
+            raise ValueError(
+                f"Expected a 4-element tuple (mu, Psi, kappa, nu), got {len(params)} elements"
+            )
+
         self.mu = params[0]
         self.Psi = params[1]
         self.kappa = params[2]
         self.nu = params[3]
-    
+
     def get_var_params(self) -> dict:
         return dict(kappa=self.kappa, nu=self.nu)
-    
+
     def get_params_for_save(self):
         return dict(kappa=self.kappa, nu=self.nu)
 
@@ -341,7 +357,7 @@ class NormalWishartDistribution(VariationalDistribution):
         """
         d = self.dim
         idx1, idx2 = d, d + d * d
-        return lam_flat.at[-1].set(0.0)   # overwrite only λ₄
+        return lam_flat.at[-1].set(0.0)  # overwrite only λ₄
 
     # -------------------------------------------------------------------
     # (2) fast Fisher·v  (already available as _F_times)
@@ -350,7 +366,7 @@ class NormalWishartDistribution(VariationalDistribution):
     def _fisher_times(lam_flat, v_flat, dim):
         """
         Wrapper so we can call inside methods that don't import utils.
-        
+
         Args:
             lam_flat: Flattened natural parameters
             v_flat: Flattened direction vector
@@ -359,7 +375,7 @@ class NormalWishartDistribution(VariationalDistribution):
         # Ensure both arrays have the same dtype
         dtype = lam_flat.dtype
         v_flat = v_flat.astype(dtype)
-        
+
         return _F_times(
             lambda lf: natural_flatten_to_expectation_params_nw(lf, dim),
             lam_flat,
@@ -370,27 +386,38 @@ class NormalWishartDistribution(VariationalDistribution):
     # (3) new projection in Fisher metric
     # -------------------------------------------------------------------
     def projection_on_horizontal_space(
-        self, g1, g2, g3, g4, *, eps=1e-12
+        self,
+        g1,
+        g2,
+        g3,
+        g4,
+        *,
+        eps=1e-12,
     ):
         """
         Fisher–Rao orthogonal projection of the natural gradient
         (g₁ … g₄) onto the horizontal space.
         """
         # ------------- pack λ and g into flat vectors ------------------
-        lam_flat = pack(*self.standard_to_natural_parameters(
-            self.mu, self.Psi, self.kappa, self.nu
-        )).astype(jnp.float32)
+        lam_flat = pack(
+            *self.standard_to_natural_parameters(
+                self.mu,
+                self.Psi,
+                self.kappa,
+                self.nu,
+            )
+        ).astype(jnp.float32)
 
-        g_flat   = pack(g1, g2, g3, g4).astype(jnp.float32)  # Ensure same dtype as lam_flat
+        g_flat = pack(g1, g2, g3, g4).astype(jnp.float32)  # Ensure same dtype as lam_flat
 
         # ------------- vertical direction & Fisher dot-products --------
-        k        = self._vertical_vec(lam_flat)
-        Fk       = self._fisher_times(lam_flat, k, self.dim)
-        Fg       = self._fisher_times(lam_flat, g_flat, self.dim)
+        k = self._vertical_vec(lam_flat)
+        Fk = self._fisher_times(lam_flat, k, self.dim)
+        Fg = self._fisher_times(lam_flat, g_flat, self.dim)
 
-        alpha    = (k @ Fg) / (k @ Fk + eps)         # scalar
+        alpha = (k @ Fg) / (k @ Fk + eps)  # scalar
 
-        g_horiz  = g_flat - alpha * k                # remove vertical part
+        g_horiz = g_flat - alpha * k  # remove vertical part
 
         # ------------- unpack and keep symmetry ------------------------
         gh1, gh2, gh3, gh4 = unpack(g_horiz, self.dim)
@@ -810,7 +837,7 @@ class NormalWishartDistribution(VariationalDistribution):
         digamma_cache = digamma((nu + 1 - jnp.arange(1, d + 1)) / 2)
 
         # ---- Likelihood parts ----
-        g_mu_data = scale * jnp.mean(grad_f, axis=0) # E[grad_f]
+        g_mu_data = scale * jnp.mean(grad_f, axis=0)  # E[grad_f]
 
         # S_mats here represents E_q[(z-mu)(z-mu)^T | Lambda_s] = (kappa * Lambda_s)^-1
         # Lambda_batch has shape (S,d,d)
@@ -823,7 +850,7 @@ class NormalWishartDistribution(VariationalDistribution):
         # Original einsum for full Hessian: "sij,sji->s" means sum_{i,j} S_mats[s,i,j] * hess_f[s,j,i]
         # This is Trace(S_mats @ hess_f.T) per sample, or Trace(S_mats @ hess_f) if hess_f is symmetric.
         # If hess_f is H_fn, then we need Trace( (kL)^-1 @ H_fn ).
-        trSH = jnp.einsum("sij,sji->s", S_mats, hess_f) # Reverted to expect full hess_f
+        trSH = jnp.einsum("sij,sji->s", S_mats, hess_f)  # Reverted to expect full hess_f
 
         g_kappa_data = scale * (-0.5 / kappa**2) * jnp.mean(trSH)
 
@@ -832,19 +859,23 @@ class NormalWishartDistribution(VariationalDistribution):
         # Original: 0.5 * jnp.einsum("ij,sjk,kl->sil", Psi_inv, Lambda_batch, Psi_inv) - 0.5 * nu * Psi_inv
         # This computes Psi_inv @ Lambda_s @ Psi_inv for each sample s.
         term_lambda_psi = jnp.einsum("ij,sjk,kl->sil", Psi_inv, Lambda_batch, Psi_inv)
-        score_Psi = 0.5 * term_lambda_psi - 0.5 * nu * Psi_inv # score_Psi is (S,d,d) if term_lambda_psi is (S,d,d)
-        
+        score_Psi = (
+            0.5 * term_lambda_psi - 0.5 * nu * Psi_inv
+        )  # score_Psi is (S,d,d) if term_lambda_psi is (S,d,d)
+
         # g_Psi_data = E_q[ f_vals * score_Psi ]
         # f_vals is (S,), score_Psi is (S,d,d). We need to average over S.
-        g_Psi_data = scale * jnp.mean(f_vals[:, None, None] * score_Psi, axis=0) # (d,d)
-        g_Psi_data = 0.5 * (g_Psi_data + g_Psi_data.T) # Symmetrize
+        g_Psi_data = scale * jnp.mean(f_vals[:, None, None] * score_Psi, axis=0)  # (d,d)
+        g_Psi_data = 0.5 * (g_Psi_data + g_Psi_data.T)  # Symmetrize
 
-        logdet_L = jnp.linalg.slogdet(Lambda_batch)[1] # (S,)
-        digamma_sum = jnp.sum(digamma_cache) # scalar
+        logdet_L = jnp.linalg.slogdet(Lambda_batch)[1]  # (S,)
+        digamma_sum = jnp.sum(digamma_cache)  # scalar
         # score_nu = E_q[ 0.5 * (logdet(Lambda) - d*log(2) - logdet(Psi) - sum(digamma_nu_terms)) ]
-        score_nu = 0.5 * (logdet_L - d * jnp.log(2.0) - jnp.linalg.slogdet(Psi)[1] - digamma_sum) # (S,)
+        score_nu = 0.5 * (
+            logdet_L - d * jnp.log(2.0) - jnp.linalg.slogdet(Psi)[1] - digamma_sum
+        )  # (S,)
         # g_nu_data = E_q[ f_vals * score_nu ]
-        g_nu_data = scale * jnp.mean(f_vals * score_nu) # scalar
+        g_nu_data = scale * jnp.mean(f_vals * score_nu)  # scalar
 
         # ---- 3. prior terms ------------------------------------------------
         if add_prior:
@@ -949,16 +980,16 @@ class NormalWishartDistribution(VariationalDistribution):
         """Pure version of projection_on_horizontal_space"""
         # ------------- pack λ and g into flat vectors ------------------
         lam_flat = pack(lam1, lam2, lam3, lam4).astype(jnp.float32)
-        g_flat   = pack(g_theta1, g_theta2, g_theta3, g_theta4).astype(jnp.float32)
+        g_flat = pack(g_theta1, g_theta2, g_theta3, g_theta4).astype(jnp.float32)
 
         # ------------- vertical direction & Fisher dot-products --------
-        k        = self._vertical_vec(lam_flat)
-        Fk       = self._fisher_times(lam_flat, k, self.dim)
-        Fg       = self._fisher_times(lam_flat, g_flat, self.dim)
+        k = self._vertical_vec(lam_flat)
+        Fk = self._fisher_times(lam_flat, k, self.dim)
+        Fg = self._fisher_times(lam_flat, g_flat, self.dim)
 
-        alpha    = (k @ Fg) / (k @ Fk + eps)         # scalar
+        alpha = (k @ Fg) / (k @ Fk + eps)  # scalar
 
-        g_horiz  = g_flat - alpha * k                # remove vertical part
+        g_horiz = g_flat - alpha * k  # remove vertical part
 
         # ------------- unpack and keep symmetry ------------------------
         gh1, gh2, gh3, gh4 = unpack(g_horiz, self.dim)
@@ -1023,11 +1054,11 @@ class NormalWishartDistribution(VariationalDistribution):
 def natural_flatten_to_expectation_params_nw(lam_flat, d):
     """
     Convert flattened natural parameters to expectation parameters.
-    
+
     Args:
         lam_flat: Flattened natural parameters
         d: Dimension (provided as a static integer)
-    
+
     Returns:
         Flattened expectation parameters
     """

@@ -14,10 +14,10 @@ import jax.numpy as jnp
 import jax.random as jr
 import matplotlib.pyplot as plt
 import numpy as np
+import pandas as pd
 from gstmm.vi.models.logistic import BayesianLogisticRegression
 from gstmm.vi.natgrad import NaturalGradientVI
 from gstmm.vi.vi_distributions import NormalWishartDistribution
-import pandas as pd
 
 
 # Create necessary directories
@@ -152,15 +152,17 @@ def visualize_high_dim_data(
     from sklearn.manifold import TSNE
 
     # Set publication-quality plot parameters
-    plt.rcParams.update({
-        'font.size': 12,
-        'axes.titlesize': 14,
-        'axes.labelsize': 13,
-        'xtick.labelsize': 11,
-        'ytick.labelsize': 11,
-        'legend.fontsize': 11,
-        'figure.dpi': 300,
-    })
+    plt.rcParams.update(
+        {
+            "font.size": 12,
+            "axes.titlesize": 14,
+            "axes.labelsize": 13,
+            "xtick.labelsize": 11,
+            "ytick.labelsize": 11,
+            "legend.fontsize": 11,
+            "figure.dpi": 300,
+        }
+    )
 
     # Create figure with subplots
     plt.figure(figsize=(16, 14), dpi=300)
@@ -226,8 +228,8 @@ def visualize_high_dim_data(
     test_embedded = embedded[len(x_train) :]
 
     # Use a clearer color scheme
-    colors = ['#1f77b4', '#ff7f0e']  # Blue for class 0, orange for class 1
-    
+    colors = ["#1f77b4", "#ff7f0e"]  # Blue for class 0, orange for class 1
+
     # Plot training points
     for i, c in enumerate(jnp.unique(y_train)):
         mask = y_train == c
@@ -261,7 +263,7 @@ def visualize_high_dim_data(
     plt.xlabel(f"{title_prefix} Component 1")
     plt.ylabel(f"{title_prefix} Component 2")
     plt.title(f"{title_prefix} Projection of Data {explained_var_txt}".strip())
-    plt.grid(True, alpha=0.3, linestyle='--')
+    plt.grid(True, alpha=0.3, linestyle="--")
 
     # Add decision boundary if using PCA
     if reduction_method == "PCA" and embedded is not None:
@@ -319,29 +321,41 @@ def visualize_high_dim_data(
         indices = sorted_indices[-top_n:]
         # Sort by magnitude for better visualization
         indices = indices[jnp.argsort(jnp.abs(weights[indices]))]
-        bars = plt.bar(jnp.arange(top_n), jnp.abs(weights[indices]), color='#1f77b4', alpha=0.8)
+        bars = plt.bar(jnp.arange(top_n), jnp.abs(weights[indices]), color="#1f77b4", alpha=0.8)
         plt.xticks(jnp.arange(top_n), indices, rotation=45)
-        
+
         # Add value labels on top of bars
         for bar in bars:
             height = bar.get_height()
-            plt.text(bar.get_x() + bar.get_width()/2., height + 0.01,
-                    f'{height:.2f}',
-                    ha='center', va='bottom', rotation=0, fontsize=9)
+            plt.text(
+                bar.get_x() + bar.get_width() / 2.0,
+                height + 0.01,
+                f"{height:.2f}",
+                ha="center",
+                va="bottom",
+                rotation=0,
+                fontsize=9,
+            )
     else:
-        bars = plt.bar(jnp.arange(len(weights)), jnp.abs(weights), color='#1f77b4', alpha=0.8)
-        
+        bars = plt.bar(jnp.arange(len(weights)), jnp.abs(weights), color="#1f77b4", alpha=0.8)
+
         # Add value labels on top of bars
         for bar in bars:
             height = bar.get_height()
-            plt.text(bar.get_x() + bar.get_width()/2., height + 0.01,
-                    f'{height:.2f}',
-                    ha='center', va='bottom', rotation=0, fontsize=9)
+            plt.text(
+                bar.get_x() + bar.get_width() / 2.0,
+                height + 0.01,
+                f"{height:.2f}",
+                ha="center",
+                va="bottom",
+                rotation=0,
+                fontsize=9,
+            )
 
     plt.xlabel("Feature Index")
     plt.ylabel("|Weight|")
     plt.title("Top Feature Importance by Weight Magnitude")
-    plt.grid(True, axis='y', alpha=0.3, linestyle='--')
+    plt.grid(True, axis="y", alpha=0.3, linestyle="--")
 
     # 3. Weight posterior distributions for top 5 features
     plt.subplot(2, 2, 3)
@@ -365,13 +379,13 @@ def visualize_high_dim_data(
             jnp.arange(len(top5_indices)),
             mean_vals,
             yerr=2 * std_vals,
-            fmt='o',
+            fmt="o",
             capsize=5,
             capthick=1.5,
             linewidth=2,
-            color='#1f77b4',
+            color="#1f77b4",
             markersize=8,
-            markeredgecolor='black',
+            markeredgecolor="black",
             markeredgewidth=0.8,
         )
         plt.xticks(jnp.arange(len(top5_indices)), labels, rotation=45)
@@ -382,13 +396,13 @@ def visualize_high_dim_data(
             jnp.arange(len(weights)),
             mean_vals,
             yerr=2 * std_vals,
-            fmt='o',
+            fmt="o",
             capsize=5,
             capthick=1.5,
             linewidth=2,
-            color='#1f77b4',
+            color="#1f77b4",
             markersize=8,
-            markeredgecolor='black',
+            markeredgecolor="black",
             markeredgewidth=0.8,
         )
 
@@ -396,7 +410,7 @@ def visualize_high_dim_data(
     plt.xlabel("Feature")
     plt.ylabel("Weight Value (Mean ± 2 Std)")
     plt.title("Top 5 Feature Weight Distributions")
-    plt.grid(True, alpha=0.3, linestyle='--')
+    plt.grid(True, alpha=0.3, linestyle="--")
 
     # 4. Uncertainty visualization for test predictions
     plt.subplot(2, 2, 4)
@@ -420,24 +434,24 @@ def visualize_high_dim_data(
     plt.axvline(x=0.5, color="black", linestyle="--", label="Decision boundary")
     cbar = plt.colorbar(sc, label="True Class")
     cbar.ax.tick_params(labelsize=10)
-    
+
     plt.xlabel("Predicted Probability")
     plt.ylabel("Prediction Uncertainty (std)")
     plt.title("Prediction Uncertainty vs Probability")
-    plt.grid(True, alpha=0.3, linestyle='--')
+    plt.grid(True, alpha=0.3, linestyle="--")
     plt.legend()
 
     plt.tight_layout()
     plt.savefig(
         os.path.join(plots_dir, f"blr_viz_{dataset_name}_{reduction_method}.png"),
         dpi=300,
-        bbox_inches='tight'
+        bbox_inches="tight",
     )
     # Also save in vector format for publication
     plt.savefig(
         os.path.join(plots_dir, f"blr_viz_{dataset_name}_{reduction_method}.pdf"),
-        format='pdf',
-        bbox_inches='tight'
+        format="pdf",
+        bbox_inches="tight",
     )
     plt.close()
 
@@ -483,20 +497,20 @@ def visualize_high_dim_data(
         plt.savefig(
             os.path.join(plots_dir, f"blr_corr_{dataset_name}.png"),
             dpi=300,
-            bbox_inches='tight'
+            bbox_inches="tight",
         )
         plt.savefig(
             os.path.join(plots_dir, f"blr_corr_{dataset_name}.pdf"),
-            format='pdf',
-            bbox_inches='tight'
+            format="pdf",
+            bbox_inches="tight",
         )
         plt.close()
-        
+
     # Save dimensionality reduction data for custom plotting
     if embedded is not None:
         np.save(os.path.join(plots_dir, f"{reduction_method}_embedded_data.npy"), embedded)
         np.save(os.path.join(plots_dir, f"{reduction_method}_labels.npy"), all_labels)
-        
+
         # Save train/test split indices
         train_indices = np.arange(len(x_train))
         test_indices = np.arange(len(x_test)) + len(x_train)
@@ -504,7 +518,9 @@ def visualize_high_dim_data(
         np.save(os.path.join(plots_dir, "test_indices.npy"), test_indices)
 
 
-def run_blr_normal_wishart_example(dataset, run_dir, config, log_file, skip_horizontal_space_projection=False):
+def run_blr_normal_wishart_example(
+    dataset, run_dir, config, log_file, skip_horizontal_space_projection=False
+):
     """
     Run Bayesian Logistic Regression with Normal-Wishart approximation using
     natural gradient variational inference
@@ -555,7 +571,12 @@ def run_blr_normal_wishart_example(dataset, run_dir, config, log_file, skip_hori
 
     # Initialize model and variational distribution
     model = BayesianLogisticRegression(input_dim=n_features)
-    var_dist = NormalWishartDistribution(dim=param_dim, kappa0=kappa0, nu0=nu0, skip_horizontal_space_projection=skip_horizontal_space_projection)
+    var_dist = NormalWishartDistribution(
+        dim=param_dim,
+        kappa0=kappa0,
+        nu0=nu0,
+        skip_horizontal_space_projection=skip_horizontal_space_projection,
+    )
 
     # Initialize natural gradient VI with full Hessian (required for Normal-Wishart)
     vi = NaturalGradientVI(model, var_dist, hessian_diag=False)
@@ -621,9 +642,10 @@ def run_blr_normal_wishart_example(dataset, run_dir, config, log_file, skip_hori
         elbo_epochs = list(range(0, n_epochs, 10))
         if (n_epochs - 1) % 10 != 0:  # Add final epoch if it's not already included
             elbo_epochs.append(n_epochs - 1)
-            
+
         test_acc_dict = {
-            f"test_acc_epoch_{epoch}": float(acc) for epoch, acc in zip(elbo_epochs, test_accuracies)
+            f"test_acc_epoch_{epoch}": float(acc)
+            for epoch, acc in zip(elbo_epochs, test_accuracies)
         }
         metrics.update(test_acc_dict)
 
@@ -631,28 +653,30 @@ def run_blr_normal_wishart_example(dataset, run_dir, config, log_file, skip_hori
     metrics_path = os.path.join(run_dir, "metrics.json")
     with open(metrics_path, "w") as f:
         json.dump(metrics, f, indent=4)
-        
+
     # Create x values that match the ELBO collection points if not already created
-    if 'elbo_epochs' not in locals():
+    if "elbo_epochs" not in locals():
         elbo_epochs = list(range(0, n_epochs, 10))
         if (n_epochs - 1) % 10 != 0:  # Add final epoch if it's not already included
             elbo_epochs.append(n_epochs - 1)
-            
+
     # Save ELBO values and epochs to CSV for easy plotting
     elbo_data_path = os.path.join(run_dir, "elbo_data.csv")
-    elbo_df = pd.DataFrame({
-        'epoch': elbo_epochs,
-        'elbo': elbo_values
-    })
-    
+    elbo_df = pd.DataFrame(
+        {
+            "epoch": elbo_epochs,
+            "elbo": elbo_values,
+        }
+    )
+
     # Add test accuracies if available
     if test_accuracies is not None:
-        elbo_df['test_accuracy'] = test_accuracies
-    
+        elbo_df["test_accuracy"] = test_accuracies
+
     # Save to CSV
     elbo_df.to_csv(elbo_data_path, index=False)
     log_message(log_file, f"ELBO data saved to {elbo_data_path} for custom plotting")
-    
+
     # Save raw numpy arrays for even more flexibility
     np.save(os.path.join(run_dir, "elbo_epochs.npy"), np.array(elbo_epochs))
     np.save(os.path.join(run_dir, "elbo_values.npy"), np.array(elbo_values))
@@ -663,58 +687,92 @@ def run_blr_normal_wishart_example(dataset, run_dir, config, log_file, skip_hori
     plt.figure(figsize=(10, 6), dpi=300)  # Increase DPI to 300 for high resolution
 
     # Set font sizes for publication quality
-    plt.rcParams.update({
-        'font.size': 12,
-        'axes.titlesize': 14,
-        'axes.labelsize': 13,
-        'xtick.labelsize': 11,
-        'ytick.labelsize': 11,
-        'legend.fontsize': 11,
-    })
-    
+    plt.rcParams.update(
+        {
+            "font.size": 12,
+            "axes.titlesize": 14,
+            "axes.labelsize": 13,
+            "xtick.labelsize": 11,
+            "ytick.labelsize": 11,
+            "legend.fontsize": 11,
+        }
+    )
+
     # Plot with higher quality styling
-    plt.plot(elbo_epochs, elbo_values, linewidth=2, color='#1f77b4', marker='o', markersize=4, markeredgecolor='black', markeredgewidth=0.5)
+    plt.plot(
+        elbo_epochs,
+        elbo_values,
+        linewidth=2,
+        color="#1f77b4",
+        marker="o",
+        markersize=4,
+        markeredgecolor="black",
+        markeredgewidth=0.5,
+    )
     plt.xlabel("Epoch")
     plt.ylabel("ELBO")
     plt.title("ELBO during training")
-    plt.grid(True, alpha=0.3, linestyle='--')
-    
+    plt.grid(True, alpha=0.3, linestyle="--")
+
     # Add tight layout for better spacing
     plt.tight_layout()
-    
+
     # Save with high resolution
-    plt.savefig(os.path.join(plots_dir, f"elbo_curve_{dataset_name}.png"), dpi=300, bbox_inches='tight')
+    plt.savefig(
+        os.path.join(plots_dir, f"elbo_curve_{dataset_name}.png"), dpi=300, bbox_inches="tight"
+    )
     # Also save in vector format for publication
-    plt.savefig(os.path.join(plots_dir, f"elbo_curve_{dataset_name}.pdf"), format='pdf', bbox_inches='tight')
+    plt.savefig(
+        os.path.join(plots_dir, f"elbo_curve_{dataset_name}.pdf"), format="pdf", bbox_inches="tight"
+    )
     plt.close()
 
     # Plot test accuracy curve if available
     if test_accuracies is not None:
         plt.figure(figsize=(10, 6), dpi=300)  # Increase DPI for high resolution
-        
-        # Set font sizes for publication quality (same as above)
-        plt.rcParams.update({
-            'font.size': 12,
-            'axes.titlesize': 14,
-            'axes.labelsize': 13,
-            'xtick.labelsize': 11,
-            'ytick.labelsize': 11,
-            'legend.fontsize': 11,
-        })
 
-        plt.plot(elbo_epochs, test_accuracies, linewidth=2, color='#1f77b4', marker='o', markersize=4, markeredgecolor='black', markeredgewidth=0.5)
+        # Set font sizes for publication quality (same as above)
+        plt.rcParams.update(
+            {
+                "font.size": 12,
+                "axes.titlesize": 14,
+                "axes.labelsize": 13,
+                "xtick.labelsize": 11,
+                "ytick.labelsize": 11,
+                "legend.fontsize": 11,
+            }
+        )
+
+        plt.plot(
+            elbo_epochs,
+            test_accuracies,
+            linewidth=2,
+            color="#1f77b4",
+            marker="o",
+            markersize=4,
+            markeredgecolor="black",
+            markeredgewidth=0.5,
+        )
         plt.xlabel("Epoch")
         plt.ylabel("Test Accuracy")
         plt.title("Test Accuracy during training")
-        plt.grid(True, alpha=0.3, linestyle='--')
+        plt.grid(True, alpha=0.3, linestyle="--")
         # Add a horizontal line at 0.5 for reference (random guessing)
         plt.axhline(y=0.5, color="r", linestyle="--", alpha=0.5, label="Random")
         plt.legend()
-        
+
         # Save with high resolution
-        plt.savefig(os.path.join(plots_dir, f"test_accuracy_{dataset_name}.png"), dpi=300, bbox_inches='tight')
+        plt.savefig(
+            os.path.join(plots_dir, f"test_accuracy_{dataset_name}.png"),
+            dpi=300,
+            bbox_inches="tight",
+        )
         # Also save in vector format for publication
-        plt.savefig(os.path.join(plots_dir, f"test_accuracy_{dataset_name}.pdf"), format='pdf', bbox_inches='tight')
+        plt.savefig(
+            os.path.join(plots_dir, f"test_accuracy_{dataset_name}.pdf"),
+            format="pdf",
+            bbox_inches="tight",
+        )
         plt.close()
 
     # Plot data and decision boundary (for 2D data)
@@ -722,14 +780,16 @@ def run_blr_normal_wishart_example(dataset, run_dir, config, log_file, skip_hori
         plt.figure(figsize=(10, 8), dpi=300)  # Higher DPI for better resolution
 
         # Use the same publication-quality settings
-        plt.rcParams.update({
-            'font.size': 12,
-            'axes.titlesize': 14,
-            'axes.labelsize': 13,
-            'xtick.labelsize': 11,
-            'ytick.labelsize': 11,
-            'legend.fontsize': 11,
-        })
+        plt.rcParams.update(
+            {
+                "font.size": 12,
+                "axes.titlesize": 14,
+                "axes.labelsize": 13,
+                "xtick.labelsize": 11,
+                "ytick.labelsize": 11,
+                "legend.fontsize": 11,
+            }
+        )
 
         # Create a mesh grid
         h = 0.05  # Finer grid for smoother plotting
@@ -750,7 +810,7 @@ def run_blr_normal_wishart_example(dataset, run_dir, config, log_file, skip_hori
             x_train[:, 0],
             x_train[:, 1],
             c=y_train,
-            edgecolors='k',
+            edgecolors="k",
             cmap=plt.cm.RdBu_r,
             s=60,  # Larger point size
             alpha=0.8,
@@ -764,16 +824,26 @@ def run_blr_normal_wishart_example(dataset, run_dir, config, log_file, skip_hori
 
         # Add contour lines for the decision boundary at p=0.5
         plt.contour(
-            xx, yy, Z_mean, 
+            xx,
+            yy,
+            Z_mean,
             levels=[0.5],
-            colors='k',
-            linestyles='-',
+            colors="k",
+            linestyles="-",
             linewidths=2,
         )
 
         plt.tight_layout()
-        plt.savefig(os.path.join(plots_dir, f"decision_boundary_{dataset_name}.png"), dpi=300, bbox_inches='tight')
-        plt.savefig(os.path.join(plots_dir, f"decision_boundary_{dataset_name}.pdf"), format='pdf', bbox_inches='tight')
+        plt.savefig(
+            os.path.join(plots_dir, f"decision_boundary_{dataset_name}.png"),
+            dpi=300,
+            bbox_inches="tight",
+        )
+        plt.savefig(
+            os.path.join(plots_dir, f"decision_boundary_{dataset_name}.pdf"),
+            format="pdf",
+            bbox_inches="tight",
+        )
         plt.close()
     else:
         # For high-dimensional data, create additional visualizations
@@ -1031,7 +1101,7 @@ def main():
 
     # Determine whether to skip horizontal space projection (default is to use it)
     skip_projection = args.skip_horizontal_space_projection
-    
+
     try:
         print(f"Running with skip_horizontal_space_projection: {skip_projection}")
         # Run the experiment

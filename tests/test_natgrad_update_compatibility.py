@@ -25,7 +25,7 @@ def test_normal_wishart_params_update():
     nw_dist.Psi = direct_set_params["Psi"]
     nw_dist.kappa = direct_set_params["kappa"]
     nw_dist.nu = direct_set_params["nu"]
-    
+
     current_params_after_direct_set = nw_dist.get_params()
     assert jnp.array_equal(current_params_after_direct_set["mu"], direct_set_params["mu"])
     assert jnp.array_equal(current_params_after_direct_set["Psi"], direct_set_params["Psi"])
@@ -34,9 +34,9 @@ def test_normal_wishart_params_update():
 
     # Test setting with a tuple (the ONLY correct way for NormalWishartDistribution.set_params)
     new_params_tuple = (
-        jnp.ones(dim) * 0.8, 
-        jnp.eye(dim) * 3.0, 
-        0.8, 
+        jnp.ones(dim) * 0.8,
+        jnp.eye(dim) * 3.0,
+        0.8,
         dim + 6.0
     )
     nw_dist.set_params(new_params_tuple)
@@ -65,7 +65,7 @@ def test_student_t_params_update():
     }
     with pytest.raises(TypeError):
         st_dist.set_params(new_params_st_dict)
-    
+
     st_dist.set_params((
         new_params_st_dict["mu"],
         new_params_st_dict["sigma"],
@@ -84,7 +84,7 @@ def test_student_t_params_update():
     }
     with pytest.raises(TypeError):
         st_dist.set_params(student_t_new_params_dict)
-    
+
     st_dist.set_params((
         student_t_new_params_dict["mu"],
         student_t_new_params_dict["sigma"],
@@ -111,8 +111,8 @@ def test_single_update_step_nw():
     x_batch = jax.random.normal(key, (10, dim))
     y_batch = jax.random.randint(key, (10,), 0, 2)
     initial_params_dict_nw = nw_dist.get_params()
-    
-   
+
+
     updated_params_dict_from_vi = vi.single_update_step((x_batch, y_batch), N=10, beta=0.01)
     current_params_dict_nw = nw_dist.get_params()
 
@@ -120,7 +120,7 @@ def test_single_update_step_nw():
     assert not jnp.array_equal(initial_params_dict_nw["Psi"], current_params_dict_nw["Psi"])
     assert initial_params_dict_nw["kappa"] != current_params_dict_nw["kappa"]
     assert initial_params_dict_nw["nu"] != current_params_dict_nw["nu"]
-    
+
     assert jnp.allclose(current_params_dict_nw["mu"], updated_params_dict_from_vi["mu"])
     assert jnp.allclose(current_params_dict_nw["Psi"], updated_params_dict_from_vi["Psi"])
     assert jnp.allclose(current_params_dict_nw["kappa"], updated_params_dict_from_vi["kappa"])
@@ -128,40 +128,27 @@ def test_single_update_step_nw():
 
 
 def test_single_update_step_student_t(capfd):
-    """Test NaturalGradientVI's single_update_step with StudentT.
-    This test is EXPECTED TO FAIL if NaturalGradientVI is not yet refactored
-    to handle StudentTDistribution's 3-parameter tuple from open_params_dict
-    and its specific update mechanism.
-    """
+    """Test NaturalGradientVI's single_update_step with StudentT."""
     dim = 2
     model = BayesianLogisticRegression(input_dim=dim)
     st_dist = StudentTDistribution(dim=dim + 1)
+    # Increase initial sigma to make the update to 'a' more significant
+    st_dist.sigma = jnp.ones(st_dist.dim) * 1.0
     vi = NaturalGradientVI(model, st_dist)
     key = jax.random.PRNGKey(1)
-    x_batch = jax.random.normal(key, (10, dim))
-    y_batch = jax.random.randint(key, (10,), 0, 2)
+    key_x, key_y = jax.random.split(key) # Split key for x and y
+    x_batch = jax.random.normal(key_x, (10, dim))
+    y_batch = jax.random.randint(key_y, (10,), 0, 2)
     initial_params_dict_st = st_dist.get_params()
 
-    try:
-        updated_params_dict_from_vi_st = vi.single_update_step((x_batch, y_batch), N=10, beta=0.01)
-        current_params_dict_st = st_dist.get_params()
+    updated_params_dict_from_vi_st = vi.single_update_step((x_batch, y_batch), N=10, beta=0.5)
+    current_params_dict_st = st_dist.get_params()
 
-        # These assertions will only run if the test somehow passes the VI step
-        assert not jnp.array_equal(initial_params_dict_st["mu"], current_params_dict_st["mu"])
-        assert not jnp.array_equal(initial_params_dict_st["sigma"], current_params_dict_st["sigma"])
-        assert initial_params_dict_st["a"] != current_params_dict_st["a"]
-        
-        assert jnp.allclose(current_params_dict_st["mu"], updated_params_dict_from_vi_st["mu"])
-        assert jnp.allclose(current_params_dict_st["sigma"], updated_params_dict_from_vi_st["sigma"])
-        assert jnp.allclose(current_params_dict_st["a"], updated_params_dict_from_vi_st["a"])
+    # These assertions will only run if the test somehow passes the VI step
+    assert not jnp.array_equal(initial_params_dict_st["mu"], current_params_dict_st["mu"])
+    assert not jnp.array_equal(initial_params_dict_st["sigma"], current_params_dict_st["sigma"])
+    assert initial_params_dict_st["a"] != current_params_dict_st["a"]
 
-    except ValueError as e: # Expected: "not enough values to unpack (expected 4, got 3)"
-        print(f"Caught expected ValueError during ST update step: {e}")
-        assert "unpack" in str(e).lower() and ("expected 4" in str(e).lower() or "expected four" in str(e).lower()) and "got 3" in str(e).lower()
-    except TypeError as e: # Fallback for other JIT/type issues if ValueError is bypassed
-        print(f"Caught other JIT-related error during ST update step: {e}")
-        # This might catch issues like missing pack_params_dict or set_params type mismatch if unpack somehow passes
-        assert "pack_params_dict" in str(e).lower() or "set_params" in str(e).lower() or "arguments" in str(e).lower()
-
-    # captured = capfd.readouterr() # Keep for debugging if needed
-    # print(captured.out) 
+    assert jnp.allclose(current_params_dict_st["mu"], updated_params_dict_from_vi_st["mu"])
+    assert jnp.allclose(current_params_dict_st["sigma"], updated_params_dict_from_vi_st["sigma"])
+    assert jnp.allclose(current_params_dict_st["a"], updated_params_dict_from_vi_st["a"])
