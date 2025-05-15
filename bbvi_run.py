@@ -51,7 +51,7 @@ def main():
     mu = var_dist.mu
     sigma = var_dist.sigma
     # Predictive mean: use mean of q(z)
-    y_pred_mean = model.predict_proba(mu, x_test)
+    y_pred_mean = model.predict_proba(-mu, x_test)
     y_pred_class = (y_pred_mean > 0.5).astype(int)
     accuracy = float(jnp.mean(y_pred_class == y_test))
     print(f"Test accuracy: {accuracy:.4f}")
