@@ -131,40 +131,36 @@ uv run python run_vi_comparison.py --multiple-splits 5 3 8000 --track-elbo
 # Quick test: 3 splits × 2 seeds × 1000 epochs  
 uv run python run_vi_comparison.py --multiple-splits 3 2 1000 --track-elbo
 
-# Results saved as:
-# - vi_comparison_detailed_results_with_elbo.csv
-# - vi_comparison_enhanced_summary_with_elbo.csv  
-# - vi_comparison_significance_tests_with_elbo.csv
+# Results automatically saved to timestamped directory:
+# results/all_datasets_all_methods_with_elbo_YYYYMMDD_HHMMSS/
+#   ├── vi_comparison_detailed_results.csv
+#   ├── vi_comparison_enhanced_summary.csv
+#   ├── vi_comparison_significance_tests.csv
+#   ├── vi_comparison_latex_table.txt      # Ready-to-copy LaTeX table
+#   ├── elbo_plots/                        # Essential ELBO plots for reviewers
+#   │   ├── elbo_method_across_datasets_*.png
+#   │   └── horizontal_projection_ablation.png
+#   └── experiment_metadata.json
 ```
 
-### Step 2: Generate Publication Tables
-
-Convert results to LaTeX format for your paper:
+### Step 2: Publication Materials (Automatically Generated!)
 
 ```bash
-# Generate combined table with both Acc_Mean and Acc_Sample (recommended)
+# Everything is automatically saved in the timestamped directory:
+# results/all_datasets_all_methods_with_elbo_YYYYMMDD_HHMMSS/
+#   ├── vi_comparison_latex_table.txt      # Ready-to-copy LaTeX table
+#   └── elbo_plots/                        # Essential ELBO plots for reviewers
+#       ├── elbo_method_across_datasets_*.png
+#       └── horizontal_projection_ablation.png
+
+# Manual table generation (optional):
 uv run python convert_results_to_latex.py
 
-# Generate separate tables for each metric
-uv run python convert_results_to_latex.py --separate
+# Manual ELBO plots with additional analysis (optional)
+uv run python create_elbo_plots.py --all
 ```
 
-### Step 3: Create Essential ELBO Plots (Reviewer Response)
-
-Generate focused ELBO visualizations for rebuttal:
-
-```bash
-# Essential plots only (recommended for rebuttal)
-uv run python create_elbo_plots.py
-
-# Generates:
-# - elbo_method_across_datasets_bbvi.png (BBVI-NS across all datasets)
-# - elbo_method_across_datasets_natgrad_studentt.png (NG-LIN across all datasets)  
-# - elbo_method_across_datasets_natgrad_nw.png (NG-Ours across all datasets)
-# - horizontal_projection_ablation.png (QBLR stability analysis)
-```
-
-### Step 4: Optional Additional Analysis
+### Step 3: Optional Additional Analysis
 
 If reviewers request more detailed analysis:
 
@@ -181,6 +177,24 @@ uv run python create_elbo_plots.py --convergence
 # Generate all possible plots
 uv run python create_elbo_plots.py --all
 ```
+
+## 📁 Results Organization
+
+All experiments automatically save results to timestamped directories:
+
+```
+results/
+├── all_datasets_all_methods_20250127_162345/     # Multiple splits without ELBO
+├── all_datasets_all_methods_with_elbo_20250127_163021/  # With ELBO tracking
+├── single_split_legacy_20250127_164512/          # Legacy single split mode
+└── bayesian_logistic_synthetic_20250127_165234/  # Individual runs
+```
+
+**Benefits:**
+- **No overwriting** - Each run gets its own directory
+- **Complete reproducibility** - All parameters saved in `experiment_metadata.json`
+- **Easy comparison** - Compare different configurations side-by-side
+- **Backward compatibility** - Key files also saved to root directory
 
 ## 📋 Reviewer Response Materials
 
@@ -207,13 +221,12 @@ After running the complete workflow, you'll have:
 For urgent rebuttal preparation:
 
 ```bash
-# Complete reviewer response in 3 commands:
+# Complete reviewer response in 1 command:
 uv run python run_vi_comparison.py --multiple-splits 3 2 1000 --track-elbo
-uv run python convert_results_to_latex.py  
-uv run python create_elbo_plots.py
 
 # Results ready in ~15-30 minutes depending on your machine
-# Focus on: method-across-datasets subplot figures + LaTeX table
+# Everything auto-generated: LaTeX table + essential ELBO plots + statistics
+# All files saved in timestamped results directory
 ```
 
 ## Command Line Arguments
