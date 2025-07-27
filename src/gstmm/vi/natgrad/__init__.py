@@ -407,6 +407,7 @@ class NaturalGradientVI(VariationalInference):
         beta=0.01,
         verbose=True,
         test_data=None,
+        elbo_log_freq=1,
     ):
         """
         Fit the model using natural gradient variational inference.
@@ -418,6 +419,7 @@ class NaturalGradientVI(VariationalInference):
             beta: Step size
             verbose: Whether to print progress
             test_data: Optional tuple of (x_test, y_test) for reporting test accuracy
+            elbo_log_freq: Frequency of ELBO logging (1 = every epoch, 10 = every 10 epochs)
 
         Returns:
             List of ELBO values during training
@@ -461,7 +463,7 @@ class NaturalGradientVI(VariationalInference):
                     )
 
                 # Compute ELBO and test accuracy at log intervals
-                if epoch % 10 == 0 or epoch == n_epochs - 1:
+                if epoch % elbo_log_freq == 0 or epoch == n_epochs - 1:
                     key, subkey = jr.split(key)
                     elbo, log_joint_mean, log_var_mean = self.compute_elbo(
                         (x, y),

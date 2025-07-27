@@ -4,6 +4,8 @@ This repository implements Bayesian Logistic Regression using two approaches:
 1. Student's t variational approximation with natural gradient variational inference (based on the work of Lin et al.)
 2. Normal-Wishart approximation (Quotient Bayesian Learning Rule)
 
+**🎯 For complete reviewer response workflow, see [Complete Reviewer Response Workflow](#-complete-reviewer-response-workflow) section below.**
+
 ## Installation
 
 ```bash
@@ -17,6 +19,41 @@ make test
 ```
 
 ## Usage
+
+### Enhanced Multiple Splits Experiment (Recommended)
+
+```bash
+# Quick enhanced experiment with ELBO tracking
+uv run python run_vi_comparison.py --multiple-splits 3 2 1000 --track-elbo
+
+# Full publication experiment
+uv run python run_vi_comparison.py --multiple-splits 5 3 8000 --track-elbo
+```
+
+See complete workflow below for the full reviewer response pipeline.
+
+**What this generates:**
+- `vi_comparison_detailed_results.csv` - Individual run results
+- `vi_comparison_enhanced_summary.csv` - Statistical summary with confidence intervals
+- `vi_comparison_significance_tests.csv` - Statistical significance tests between methods
+
+**Key features:**
+- Multiple random train/test splits for robust evaluation
+- Statistical significance testing between methods  
+- Confidence intervals for all metrics
+- Enhanced posterior sampling (50 samples vs original 10)
+- Both MAP-like and Bayesian predictive performance metrics
+
+### Generate LaTeX Table for Paper
+
+```bash
+# Generate publication-ready LaTeX table
+uv run python convert_results_to_latex.py
+```
+
+See complete workflow below for detailed usage.
+
+### Legacy Single Split Mode
 
 To run main experiment file just do `python run_vi_comparison.py`
 
@@ -64,6 +101,119 @@ python bayesian_logistic_nw.py --dataset sonar --epochs 500 --batch_size 20 --be
 Quick example with synthetic data (good for sanity checks as it has a perfect linear boundary):
 ```bash
 python bayesian_logistic_nw.py --dataset synthetic --epochs 100 --batch_size 10 --beta 5e-5
+```
+
+### Understanding the Results
+
+**When Acc_Mean ≈ Acc_Sample:**
+- Well-calibrated posterior with appropriate uncertainty
+- Method has converged to a reliable parameter estimate
+
+**When Acc_Mean >> Acc_Sample:**
+- Posterior may be overconfident or poorly calibrated
+- High epistemic uncertainty in predictions
+- May indicate convergence issues
+
+**When Acc_Sample > Acc_Mean:**
+- Uncertainty averaging helps performance
+- Posterior captures beneficial parameter diversity
+
+## 🎯 Complete Reviewer Response Workflow
+
+### Step 1: Generate Robust Statistical Results
+
+For publication-quality results with multiple train/test splits:
+
+```bash
+# Recommended: 5 splits × 3 seeds × 8000 epochs with ELBO tracking
+uv run python run_vi_comparison.py --multiple-splits 5 3 8000 --track-elbo
+
+# Quick test: 3 splits × 2 seeds × 1000 epochs  
+uv run python run_vi_comparison.py --multiple-splits 3 2 1000 --track-elbo
+
+# Results saved as:
+# - vi_comparison_detailed_results_with_elbo.csv
+# - vi_comparison_enhanced_summary_with_elbo.csv  
+# - vi_comparison_significance_tests_with_elbo.csv
+```
+
+### Step 2: Generate Publication Tables
+
+Convert results to LaTeX format for your paper:
+
+```bash
+# Generate combined table with both Acc_Mean and Acc_Sample (recommended)
+uv run python convert_results_to_latex.py
+
+# Generate separate tables for each metric
+uv run python convert_results_to_latex.py --separate
+```
+
+### Step 3: Create Essential ELBO Plots (Reviewer Response)
+
+Generate focused ELBO visualizations for rebuttal:
+
+```bash
+# Essential plots only (recommended for rebuttal)
+uv run python create_elbo_plots.py
+
+# Generates:
+# - elbo_method_across_datasets_bbvi.png (BBVI-NS across all datasets)
+# - elbo_method_across_datasets_natgrad_studentt.png (NG-LIN across all datasets)  
+# - elbo_method_across_datasets_natgrad_nw.png (NG-Ours across all datasets)
+# - horizontal_projection_ablation.png (QBLR stability analysis)
+```
+
+### Step 4: Optional Additional Analysis
+
+If reviewers request more detailed analysis:
+
+```bash
+# Add combined ELBO comparison plots
+uv run python create_elbo_plots.py --combined
+
+# Add individual method-dataset detailed plots
+uv run python create_elbo_plots.py --individual
+
+# Add convergence analysis
+uv run python create_elbo_plots.py --convergence
+
+# Generate all possible plots
+uv run python create_elbo_plots.py --all
+```
+
+## 📋 Reviewer Response Materials
+
+After running the complete workflow, you'll have:
+
+### 📊 **Statistical Evidence (Addresses Concern 1)**
+- `vi_comparison_enhanced_summary_with_elbo.csv` - Statistical summary with confidence intervals
+- `vi_comparison_significance_tests_with_elbo.csv` - Statistical significance testing
+- LaTeX table output - Copy-paste ready for paper
+
+### 📈 **ELBO Visualization (Addresses Concern 2)**  
+- **Method-across-datasets subplots** - 3 figures showing each method's consistency across all datasets
+- **Horizontal projection ablation** - Evidence for QBLR stabilization technique
+- **Optional**: Combined comparison plots and detailed convergence analysis
+
+### 🎲 **Posterior Predictions (Addresses Concern 3)**
+- **Acc_Mean**: MAP-like performance (posterior mean parameters)
+- **Acc_Sample**: Bayesian predictive performance (uncertainty averaging)  
+- **Enhanced sampling**: 50 posterior samples (vs original 10)
+- **Uncertainty quantification**: Predictive entropy and calibration metrics
+
+## 🚀 Quick Rebuttal Setup
+
+For urgent rebuttal preparation:
+
+```bash
+# Complete reviewer response in 3 commands:
+uv run python run_vi_comparison.py --multiple-splits 3 2 1000 --track-elbo
+uv run python convert_results_to_latex.py  
+uv run python create_elbo_plots.py
+
+# Results ready in ~15-30 minutes depending on your machine
+# Focus on: method-across-datasets subplot figures + LaTeX table
 ```
 
 ## Command Line Arguments
