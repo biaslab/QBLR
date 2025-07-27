@@ -411,7 +411,7 @@ def visualize_high_dim_data(
 def run_blr_student_t_example(dataset, run_dir, config, log_file):
     """
     Run Bayesian Logistic Regression with Student's t approximation using
-    natural gradient variational inference
+    natural gradient variational inference with enhanced posterior prediction analysis
 
     Args:
         dataset: Tuple of (x_train, y_train, x_test, y_test)
@@ -423,7 +423,12 @@ def run_blr_student_t_example(dataset, run_dir, config, log_file):
         model: Trained BayesianLogisticRegression model
         vi: NaturalGradientVI instance
         elbo_values: ELBO values during training
-        metrics: Dictionary of evaluation metrics
+        metrics: Dictionary with enhanced evaluation metrics including:
+                - acc_mean: Posterior mean accuracy (MAP-like)
+                - acc_sample_mean: Bayesian predictive accuracy 
+                - acc_sample_std: Uncertainty in sample accuracy
+                - predictive_entropy: Predictive uncertainty measure
+                - calibration_gap: Difference between mean and sample accuracy
     """
     x_train, y_train, x_test, y_test = dataset
     plots_dir = os.path.join(run_dir, "plots")
@@ -443,6 +448,7 @@ def run_blr_student_t_example(dataset, run_dir, config, log_file):
     log_message(log_file, f"  batch_size: {batch_size}")
     log_message(log_file, f"  beta: {beta}")
     log_message(log_file, f"  reduction_method: {reduction_method}")
+    log_message(log_file, f"  n_posterior_samples: {config.get('n_posterior_samples', 50)}")
 
     # Get dimensions
     n_features = x_train.shape[1]
@@ -477,29 +483,100 @@ def run_blr_student_t_example(dataset, run_dir, config, log_file):
     training_time = time.time() - start_time
     log_message(log_file, f"Training completed in {training_time:.2f} seconds")
 
-    # Evaluate on test set
+    # Enhanced evaluation with both Mean and Sample accuracy (addresses reviewer concerns)
+    log_message(log_file, "Computing enhanced posterior predictions...")
+    
+    # 1. Posterior Mean Accuracy (MAP-like estimation)
     y_pred_mean, y_pred_std = vi.predict(x_test)
-
-    # Compute accuracy
-    y_pred_class = (y_pred_mean > 0.5).astype(int)
-    accuracy = float(jnp.mean(y_pred_class == y_test))
-
-    log_message(log_file, f"Test accuracy: {accuracy:.4f}")
+    y_pred_class_mean = (y_pred_mean > 0.5).astype(int)
+    acc_mean = float(jnp.mean(y_pred_class_mean == y_test))
+    
+    # 2. Posterior Sample Accuracy (Bayesian predictive performance)
+    n_posterior_samples = config.get("n_posterior_samples", 50)  # Enhanced from typical 10 samples
+    key = jr.PRNGKey(42)  # Fixed seed for reproducibility
+    
+    acc_samples = []
+    predictive_probs = []
+    
+    log_message(log_file, f"Generating {n_posterior_samples} posterior samples for robust evaluation...")
+    
+    for i in range(n_posterior_samples):
+        key, subkey = jr.split(key)
+        # Sample parameters from variational posterior
+        z, _ = var_dist.sample_with_params(var_dist.mu, var_dist.sigma, var_dist.a, n_samples=1, key=subkey)
+        z_vec = z[0] if z.ndim == 2 else z
+        
+        # Make predictions with sampled parameters
+        probs = model.predict_proba(-z_vec, x_test)
+        predictive_probs.append(probs)
+        
+        # Compute accuracy for this sample
+        pred_class = (probs > 0.5).astype(int)
+        acc = float(jnp.mean(pred_class == y_test))
+        acc_samples.append(acc)
+    
+    # 3. Compute uncertainty metrics
+    predictive_probs = jnp.stack(predictive_probs)  # (n_samples, n_test)
+    
+    # Predictive entropy (uncertainty measure)
+    mean_probs = jnp.mean(predictive_probs, axis=0)
+    predictive_entropy = -jnp.mean(
+        mean_probs * jnp.log(mean_probs + 1e-8) + 
+        (1 - mean_probs) * jnp.log(1 - mean_probs + 1e-8)
+    )
+    
+    # Sample-based metrics
+    acc_sample_mean = float(jnp.mean(jnp.array(acc_samples)))
+    acc_sample_std = float(jnp.std(jnp.array(acc_samples)))
+    acc_sample_sem = acc_sample_std / jnp.sqrt(n_posterior_samples)
+    
+    # Log enhanced results
+    log_message(log_file, "=== ENHANCED POSTERIOR PREDICTION RESULTS ===")
+    log_message(log_file, f"Acc_Mean (posterior mean): {acc_mean:.4f}")
+    log_message(log_file, f"Acc_Sample (Bayesian): {acc_sample_mean:.4f} ± {acc_sample_std:.4f}")
+    log_message(log_file, f"Acc_Sample SEM: {acc_sample_sem:.4f}")
+    log_message(log_file, f"Predictive entropy: {predictive_entropy:.4f}")
+    log_message(log_file, f"Calibration gap (Mean-Sample): {acc_mean - acc_sample_mean:.4f}")
+    
+    # Interpretation
+    if abs(acc_mean - acc_sample_mean) < 0.02:
+        log_message(log_file, "✓ Well-calibrated posterior (Mean ≈ Sample)")
+    elif acc_mean > acc_sample_mean:
+        log_message(log_file, "⚠ Posterior may be overconfident (Mean >> Sample)")
+    else:
+        log_message(log_file, "✓ Uncertainty averaging helps performance (Sample > Mean)")
+    
+    # Legacy compatibility
+    accuracy = acc_mean  # For backward compatibility
 
     # Get final variational parameters
     var_params = var_dist.get_params()
     log_message(log_file, f"Final shape parameter a: {var_params['a']:.4f}")
     log_message(log_file, f"Final ELBO: {elbo_values[-1]:.4f}")
 
-    # Save metrics
+    # Save enhanced metrics (ensure all values are JSON-serializable)
     metrics = {
-        "accuracy": accuracy,
+        # Enhanced posterior prediction metrics (addresses reviewer concerns)
+        "acc_mean": float(acc_mean),
+        "acc_sample_mean": float(acc_sample_mean),
+        "acc_sample_std": float(acc_sample_std),
+        "acc_sample_sem": float(acc_sample_sem),
+        "predictive_entropy": float(predictive_entropy),
+        "calibration_gap": float(acc_mean - acc_sample_mean),
+        "n_posterior_samples": int(n_posterior_samples),
+        
+        # Legacy metrics
+        "accuracy": float(accuracy),  # Same as acc_mean for backward compatibility
+        
+        # Training metrics
         "final_elbo": float(elbo_values[-1]),
         "shape_parameter": float(var_params["a"]),
-        "training_time": training_time,
-        "n_features": n_features,
-        "n_train_samples": x_train.shape[0],
-        "n_test_samples": x_test.shape[0],
+        "training_time": float(training_time),
+        
+        # Dataset info
+        "n_features": int(n_features),
+        "n_train_samples": int(x_train.shape[0]),
+        "n_test_samples": int(x_test.shape[0]),
     }
 
     # Save metrics to file
@@ -510,10 +587,16 @@ def run_blr_student_t_example(dataset, run_dir, config, log_file):
     # Plot ELBO curve
     plt.figure(figsize=(10, 6))
 
-    # Create x values that match the ELBO collection points
-    elbo_epochs = list(range(0, n_epochs, 10))
-    if (n_epochs - 1) % 10 != 0:  # Add final epoch if it's not already included
-        elbo_epochs.append(n_epochs - 1)
+    # Use actual epoch numbers based on ELBO collection points
+    if len(elbo_values) == n_epochs:
+        # ELBO was collected every epoch
+        elbo_epochs = list(range(n_epochs))
+    else:
+        # ELBO was collected every 10 epochs (default behavior)
+        elbo_epochs = list(range(0, n_epochs, 10))
+        if (n_epochs - 1) % 10 != 0:  # Add final epoch if it's not already included
+            elbo_epochs.append(n_epochs - 1)
+    
     plt.plot(elbo_epochs, elbo_values)
     plt.xlabel("Epoch")
     plt.ylabel("ELBO")
@@ -748,6 +831,12 @@ def parse_args():
         default=42,
         help="Random seed (default: 42)",
     )
+    parser.add_argument(
+        "--n_posterior_samples",
+        type=int,
+        default=50,
+        help="Number of posterior samples for Bayesian prediction (default: 50)",
+    )
 
     return parser.parse_args()
 
@@ -786,6 +875,8 @@ def main():
         dataset_config["beta"] = args.beta
     if args.reduction is not None:
         dataset_config["reduction_method"] = args.reduction
+    if args.n_posterior_samples is not None:
+        dataset_config["n_posterior_samples"] = args.n_posterior_samples
 
     # Add dataset name to config
     dataset_config["dataset_name"] = dataset_name
