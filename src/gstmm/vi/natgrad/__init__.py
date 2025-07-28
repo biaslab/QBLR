@@ -49,6 +49,7 @@ class NaturalGradientVI(VariationalInference):
         self.rng = jr.PRNGKey(0)
         self.clip_z = clip_z
 
+    @partial(jax.jit, static_argnums=(0, 2))  # JIT compile for massive speedup! (self, n_samples are static)
     def compute_elbo(self, data, n_samples=10, key=None):
         """
         Compute the Evidence Lower BOund (ELBO).
@@ -78,10 +79,8 @@ class NaturalGradientVI(VariationalInference):
             key=sample_key,
         )
 
-        # Ensure consistent shapes
-        if z_samples.ndim == 1:
-            z_samples = jnp.expand_dims(z_samples, 0)
-            w_samples = jnp.expand_dims(w_samples, 0)
+        # FIXED: No shape checking needed - distributions now return consistent shapes
+        # Always (n_samples, dim) and (n_samples,) respectively
 
         # Compute log joint probability for each sample
         log_joint = jax.vmap(lambda z: self.model.log_joint(z, (x, y)))(z_samples)
