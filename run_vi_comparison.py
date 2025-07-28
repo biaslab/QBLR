@@ -312,18 +312,22 @@ def generate_combined_latex_table(df: pd.DataFrame) -> str:
         method = row['Method']
         
         if dataset in target_datasets and method in target_methods:
-            # Parse both metrics
+            # Parse all three metrics
             acc_mean_str = row['Acc_Mean']
             mean_acc_mean, std_acc_mean = parse_mean_std(acc_mean_str)
             
             acc_sample_str = row['Acc_Sample']
             mean_acc_sample, std_acc_sample = parse_mean_std(acc_sample_str)
             
+            entropy_str = row['Entropy']
+            mean_entropy, std_entropy = parse_mean_std(entropy_str)
+            
             if method not in results:
                 results[method] = {}
             results[method][dataset] = {
                 'mean': (mean_acc_mean, std_acc_mean),
-                'sample': (mean_acc_sample, std_acc_sample)
+                'sample': (mean_acc_sample, std_acc_sample),
+                'entropy': (mean_entropy, std_entropy)
             }
     
     # Capture output to string
@@ -331,9 +335,10 @@ def generate_combined_latex_table(df: pd.DataFrame) -> str:
     
     # Write LaTeX table
     output.write("% Generated LaTeX table for VI comparison results\n")
-    output.write("% Both Acc_Mean and Acc_Sample metrics included\n")
+    output.write("% Three metrics included: Acc_Mean, Acc_Sample, and Entropy\n")
     output.write("% Mean: MAP-like performance (posterior mean parameters)\n")
-    output.write("% Sample: Bayesian predictive performance (uncertainty averaging)\n\n")
+    output.write("% Sample: Bayesian predictive performance (uncertainty averaging)\n")
+    output.write("% Entropy: Prediction uncertainty quantification (lower = more confident)\n\n")
     
     output.write("\\begin{table}[!ht]\n")
     output.write("    \\centering\n")
@@ -345,12 +350,12 @@ def generate_combined_latex_table(df: pd.DataFrame) -> str:
     output.write(header + "\n")
     output.write("\\midrule\n")
     
-    # Data rows - each method gets two rows (one for each metric)
+    # Data rows - each method gets three rows (one for each metric)
     for method in target_methods:
         method_name = method_mapping[method]
         
         # Row 1: Acc_Mean
-        row_data_mean = [f"\\multirow{{2}}{{*}}{{{method_name}}}", "Mean"]
+        row_data_mean = [f"\\multirow{{3}}{{*}}{{{method_name}}}", "Mean"]
         for dataset in target_datasets:
             if method in results and dataset in results[method]:
                 mean_acc, std_acc = results[method][dataset]['mean']
@@ -372,6 +377,18 @@ def generate_combined_latex_table(df: pd.DataFrame) -> str:
                 row_data_sample.append("N/A")
         row_str_sample = " & ".join(row_data_sample) + " \\\\"
         output.write(f" {row_str_sample}\n")
+        
+        # Row 3: Entropy
+        row_data_entropy = ["", "Entropy"]
+        for dataset in target_datasets:
+            if method in results and dataset in results[method]:
+                mean_entropy, std_entropy = results[method][dataset]['entropy']
+                formatted = f"{mean_entropy:.3f} $\\pm$ {std_entropy:.3f}"
+                row_data_entropy.append(formatted)
+            else:
+                row_data_entropy.append("N/A")
+        row_str_entropy = " & ".join(row_data_entropy) + " \\\\"
+        output.write(f" {row_str_entropy}\n")
         
         # Add spacing between methods
         if method != target_methods[-1]:  # Don't add after last method
@@ -409,9 +426,10 @@ def save_latex_table(run_dir: str, enhanced_df: pd.DataFrame):
         # Also display preview
         print(f"\n📋 LATEX TABLE PREVIEW:")
         print("="*80)
-        print("BOTH METRICS ARE IMPORTANT:")
-        print("• Mean:   MAP-like performance (posterior mean parameters)")
-        print("• Sample: Bayesian predictive performance (uncertainty averaging)")
+        print("THREE METRICS ARE IMPORTANT:")
+        print("• Mean:    MAP-like performance (posterior mean parameters)")
+        print("• Sample:  Bayesian predictive performance (uncertainty averaging)")
+        print("• Entropy: Prediction uncertainty quantification (lower = more confident)")
         print("• The gap between them reveals posterior calibration quality")
         print("="*80)
         print(latex_table)
@@ -668,77 +686,12 @@ def create_essential_elbo_plots(run_dir: str, detailed_df: pd.DataFrame):
         print(f"    🔍 Debug info: {traceback.format_exc()}")
         print("    💡 You can still generate them manually using create_elbo_plots.py")
 
-def run_method(method, X_train, y_train, X_test, y_test, n_epochs=10, seed=0, starting_lr=1e-6):
-    """Original single-run method - kept for backward compatibility"""
-    key = jr.PRNGKey(seed)
-    n_features = X_train.shape[1]
-    param_dim = n_features + 1
-
-    if method == "bbvi":
-        model = BayesianLogisticRegression(input_dim=n_features)
-        var_dist = StudentTDistribution(dim=param_dim, prior_a0=3.0, seed=seed)
-        vi = BBVI(model, var_dist)
-        vi.fit((X_train, y_train), n_epochs=n_epochs, batch_size=32, beta=starting_lr, n_samples=10, seed=seed, verbose=False)
-        mu = var_dist.mu
-        acc_mean = float(jnp.mean((model.predict_proba(-mu, X_test) > 0.5) == y_test))
-        acc_samples = []
-        for i in range(10):
-            key, subkey = jr.split(key)
-            z, _ = var_dist.sample_with_params(var_dist.mu, var_dist.sigma, var_dist.a, n_samples=1, key=subkey)
-            z_vec = z[0] if z.ndim == 2 else z
-            acc = float(jnp.mean((model.predict_proba(-z_vec, X_test) > 0.5) == y_test))
-            acc_samples.append(acc)
-        acc_sample_mean = np.mean(acc_samples)
-        acc_sample_std = np.std(acc_samples)
-        acc_mean_sem = acc_sample_std / math.sqrt(len(acc_samples))
-        return acc_mean, acc_sample_mean, acc_sample_std, acc_mean_sem
-
-    elif method == "natgrad_studentt":
-        model = BayesianLogisticRegression(input_dim=n_features)
-        var_dist = StudentTDistribution(dim=param_dim, prior_a0=3.0, seed=seed)
-        vi = NaturalGradientVI(model, var_dist)
-        vi.fit((X_train, y_train), n_epochs=n_epochs, batch_size=32, beta=starting_lr, verbose=False)
-        mu = var_dist.mu
-        acc_mean = float(jnp.mean((model.predict_proba(-mu, X_test) > 0.5) == y_test))
-        acc_samples = []
-        for i in range(10):
-            key, subkey = jr.split(key)
-            z, _ = var_dist.sample_with_params(var_dist.mu, var_dist.sigma, var_dist.a, n_samples=1, key=subkey)
-            z_vec = z[0] if z.ndim == 2 else z
-            acc = float(jnp.mean((model.predict_proba(-z_vec, X_test) > 0.5) == y_test))
-            acc_samples.append(acc)
-        acc_sample_mean = np.mean(acc_samples)
-        acc_sample_std = np.std(acc_samples)
-        acc_mean_sem = acc_sample_std / math.sqrt(len(acc_samples))
-        return acc_mean, acc_sample_mean, acc_sample_std, acc_mean_sem
-
-    elif method == "natgrad_nw":
-        model = BayesianLogisticRegression(input_dim=n_features)
-        var_dist = NormalWishartDistribution(dim=param_dim, kappa0=1.0, nu0=param_dim+3, seed=seed)
-        vi = NaturalGradientVI(model, var_dist, hessian_diag=False)
-        vi.fit((X_train, y_train), n_epochs=n_epochs, batch_size=32, beta=starting_lr, verbose=False)
-        mu, std = var_dist.marginal_mean_std()
-        acc_mean = float(jnp.mean((model.predict_proba(mu, X_test) > 0.5) == y_test))
-        acc_samples = []
-        for i in range(10):
-            key, subkey = jr.split(key)
-            z, _ = var_dist.sample_with_params(var_dist.mu, var_dist.Psi, var_dist.kappa, var_dist.nu, n_samples=1, key=subkey)
-            z_vec = z[0] if z.ndim == 2 else z
-            acc = float(jnp.mean((model.predict_proba(-z_vec, X_test) > 0.5) == y_test))
-            acc_samples.append(acc)
-        acc_sample_mean = np.mean(acc_samples)
-        acc_sample_std = np.std(acc_samples)
-        acc_mean_sem = acc_sample_std / math.sqrt(len(acc_samples))
-        return acc_mean, acc_sample_mean, acc_sample_std, acc_mean_sem
-
-    else:
-        raise ValueError(f"Unknown method: {method}")
 
 def run_method_enhanced(method: str, X_train: np.ndarray, y_train: np.ndarray, 
                        X_test: np.ndarray, y_test: np.ndarray, 
                        n_epochs: int = 10, seed: int = 0, starting_lr: float = 1e-6,
                        split_id: int = 0, n_posterior_samples: int = 10, 
-                       track_elbo: bool = False) -> Dict[str, Any]:
+                       batch_size: int = 32, track_elbo: bool = False) -> Dict[str, Any]:
     """Enhanced method runner with additional metrics, metadata, and optional ELBO tracking"""
     key = jr.PRNGKey(seed)
     n_features = X_train.shape[1]
@@ -765,16 +718,17 @@ def run_method_enhanced(method: str, X_train: np.ndarray, y_train: np.ndarray,
             
             # Track ELBO if requested
             if track_elbo:
-                elbo_history = vi.fit((X_train, y_train), n_epochs=n_epochs, batch_size=32, 
-                                    beta=starting_lr, n_samples=10, seed=seed, verbose=False)
+                elbo_history = vi.fit((X_train, y_train), n_epochs=n_epochs, batch_size=batch_size, 
+                                    beta=starting_lr, n_samples=n_posterior_samples, seed=seed, verbose=False)
                 result['elbo_history'] = convert_elbo_to_list(elbo_history)
                 result['final_elbo'] = float(result['elbo_history'][-1]) if result['elbo_history'] else np.nan
             else:
-                vi.fit((X_train, y_train), n_epochs=n_epochs, batch_size=32, beta=starting_lr, 
-                      n_samples=10, seed=seed, verbose=False)
+                vi.fit((X_train, y_train), n_epochs=n_epochs, batch_size=batch_size, beta=starting_lr, 
+                      n_samples=n_posterior_samples, seed=seed, verbose=False)
                 result['elbo_history'] = []
                 result['final_elbo'] = np.nan
                 
+            # BBVI doesn't have predict method, use direct model call with correct sign
             mu = var_dist.mu
             acc_mean = float(jnp.mean((model.predict_proba(-mu, X_test) > 0.5) == y_test))
             
@@ -815,16 +769,17 @@ def run_method_enhanced(method: str, X_train: np.ndarray, y_train: np.ndarray,
             
             # Track ELBO - NaturalGradientVI.fit() returns elbo_values
             if track_elbo:
-                elbo_history = vi.fit((X_train, y_train), n_epochs=n_epochs, batch_size=32, beta=starting_lr, verbose=False, elbo_log_freq=1)
+                elbo_history = vi.fit((X_train, y_train), n_epochs=n_epochs, batch_size=batch_size, beta=starting_lr, verbose=False, elbo_log_freq=1)
                 result['elbo_history'] = convert_elbo_to_list(elbo_history)
                 result['final_elbo'] = float(result['elbo_history'][-1]) if result['elbo_history'] else np.nan
             else:
-                vi.fit((X_train, y_train), n_epochs=n_epochs, batch_size=32, beta=starting_lr, verbose=False)
+                vi.fit((X_train, y_train), n_epochs=n_epochs, batch_size=batch_size, beta=starting_lr, verbose=False)
                 result['elbo_history'] = []
                 result['final_elbo'] = np.nan
                 
-            mu = var_dist.mu
-            acc_mean = float(jnp.mean((model.predict_proba(-mu, X_test) > 0.5) == y_test))
+            # Use vi.predict() with the same number of samples as specified
+            y_pred_mean, _ = vi.predict(X_test, n_samples=n_posterior_samples)
+            acc_mean = float(jnp.mean((y_pred_mean > 0.5) == y_test))
             
             # Enhanced posterior sampling with uncertainty quantification
             acc_samples = []
@@ -872,12 +827,13 @@ def run_method_enhanced(method: str, X_train: np.ndarray, y_train: np.ndarray,
                 
                 # Run with projection
                 try:
-                    elbo_with = vi_with.fit((X_train, y_train), n_epochs=n_epochs, batch_size=32, beta=starting_lr, verbose=False, elbo_log_freq=1)
+                    elbo_with = vi_with.fit((X_train, y_train), n_epochs=n_epochs, batch_size=batch_size, beta=starting_lr, verbose=False, elbo_log_freq=1)
                     result['convergence_with_projection'] = 'success'
                     result['elbo_history_with_projection'] = convert_elbo_to_list(elbo_with)
                     
-                    mu_with, std_with = var_dist_with.marginal_mean_std()
-                    acc_mean_with = float(jnp.mean((model.predict_proba(mu_with, X_test) > 0.5) == y_test))
+                    # Use vi.predict() to ensure correct sign convention
+                    y_pred_with, _ = vi_with.predict(X_test, n_samples=n_posterior_samples)
+                    acc_mean_with = float(jnp.mean((y_pred_with > 0.5) == y_test))
                     result['acc_mean_with_projection'] = acc_mean_with
                 except Exception as e:
                     result['convergence_with_projection'] = 'failed'
@@ -887,12 +843,13 @@ def run_method_enhanced(method: str, X_train: np.ndarray, y_train: np.ndarray,
                 
                 # Run without projection
                 try:
-                    elbo_without = vi_without.fit((X_train, y_train), n_epochs=n_epochs, batch_size=32, beta=starting_lr, verbose=False, elbo_log_freq=1)
+                    elbo_without = vi_without.fit((X_train, y_train), n_epochs=n_epochs, batch_size=batch_size, beta=starting_lr, verbose=False, elbo_log_freq=1)
                     result['convergence_without_projection'] = 'success'
                     result['elbo_history_without_projection'] = convert_elbo_to_list(elbo_without)
                     
-                    mu_without, std_without = var_dist_without.marginal_mean_std()
-                    acc_mean_without = float(jnp.mean((model.predict_proba(mu_without, X_test) > 0.5) == y_test))
+                    # Use vi.predict() to ensure correct sign convention
+                    y_pred_without, _ = vi_without.predict(X_test, n_samples=n_posterior_samples)
+                    acc_mean_without = float(jnp.mean((y_pred_without > 0.5) == y_test))
                     result['acc_mean_without_projection'] = acc_mean_without
                 except Exception as e:
                     result['convergence_without_projection'] = 'failed'
@@ -903,13 +860,13 @@ def run_method_enhanced(method: str, X_train: np.ndarray, y_train: np.ndarray,
                 # Use the successful run for main results
                 if result['convergence_with_projection'] == 'success':
                     var_dist = var_dist_with
-                    mu, std = mu_with, std_with
+                    vi = vi_with  # Use the successful VI object for predictions
                     acc_mean = acc_mean_with
                     result['elbo_history'] = result['elbo_history_with_projection']
                     result['final_elbo'] = float(result['elbo_history'][-1]) if result['elbo_history'] else np.nan
                 elif result['convergence_without_projection'] == 'success':
                     var_dist = var_dist_without  
-                    mu, std = mu_without, std_without
+                    vi = vi_without  # Use the successful VI object for predictions
                     acc_mean = acc_mean_without
                     result['elbo_history'] = result['elbo_history_without_projection']
                     result['final_elbo'] = float(result['elbo_history'][-1]) if result['elbo_history'] else np.nan
@@ -919,9 +876,10 @@ def run_method_enhanced(method: str, X_train: np.ndarray, y_train: np.ndarray,
                 # Standard run with projection
                 var_dist = NormalWishartDistribution(dim=param_dim, kappa0=1.0, nu0=param_dim+3, seed=seed)
                 vi = NaturalGradientVI(model, var_dist, hessian_diag=False)
-                elbo_history = vi.fit((X_train, y_train), n_epochs=n_epochs, batch_size=32, beta=starting_lr, verbose=False, elbo_log_freq=1)
-                mu, std = var_dist.marginal_mean_std()
-                acc_mean = float(jnp.mean((model.predict_proba(mu, X_test) > 0.5) == y_test))
+                elbo_history = vi.fit((X_train, y_train), n_epochs=n_epochs, batch_size=batch_size, beta=starting_lr, verbose=False, elbo_log_freq=1)
+                # Use vi.predict() to ensure correct sign convention for Normal-Wishart
+                y_pred_mean, _ = vi.predict(X_test, n_samples=n_posterior_samples)
+                acc_mean = float(jnp.mean((y_pred_mean > 0.5) == y_test))
                 result['elbo_history'] = convert_elbo_to_list(elbo_history)
                 result['final_elbo'] = float(result['elbo_history'][-1]) if result['elbo_history'] else np.nan
             
@@ -977,15 +935,31 @@ def run_method_enhanced(method: str, X_train: np.ndarray, y_train: np.ndarray,
     return result
 
 def run_multiple_splits_experiment(dataset_name: str, n_splits: int = 5, n_seeds_per_split: int = 3, 
-                                  n_epochs: int = 8000, starting_lr: float = 1e-6,
-                                  n_posterior_samples: int = 50, track_elbo: bool = False) -> List[Dict[str, Any]]:
+                                  n_epochs: int = 8000, starting_lr: float = None,
+                                  n_posterior_samples: int = 50, track_elbo: bool = False,
+                                  methods_to_run: list = None) -> List[Dict[str, Any]]:
     """Run experiment across multiple train/test splits and seeds"""
+    
+    # Use selected methods or default to all methods
+    if methods_to_run is None:
+        methods_to_run = METHODS
+    
+    # Use dataset-specific batch size (learning rate is handled in main_multiple_splits)
+    DATASET_CONFIGS = {
+        "breast_cancer": {"batch_size": 64},
+        "sonar": {"batch_size": 20}, 
+        "spambase": {"batch_size": 32},
+        "diabetes": {"batch_size": 32},
+    }
+    
+    config = DATASET_CONFIGS.get(dataset_name, {"batch_size": 32})
+    batch_size = config["batch_size"]
     print(f"\n{'='*60}")
     print(f"Running Multiple Splits Experiment: {dataset_name}")
     print(f"  - {n_splits} train/test splits")
     print(f"  - {n_seeds_per_split} seeds per split")  
-    print(f"  - {len(METHODS)} methods")
-    print(f"  - Total runs: {n_splits * n_seeds_per_split * len(METHODS)}")
+    print(f"  - {len(methods_to_run)} methods")
+    print(f"  - Total runs: {n_splits * n_seeds_per_split * len(methods_to_run)}")
     if track_elbo:
         print(f"  - ELBO tracking: ENABLED")
         print(f"  - Horizontal projection ablation: ENABLED for QBLR")
@@ -1016,7 +990,7 @@ def run_multiple_splits_experiment(dataset_name: str, n_splits: int = 5, n_seeds
         print(f"Method seeds for split {split_id+1}: {method_seeds}")  # For reproducibility logging
         
         for seed_idx in range(n_seeds_per_split):
-            for method in METHODS:
+            for method in methods_to_run:
                 total_runs += 1
                 print(f"  Running {method} (split={split_id+1}, seed={seed_idx+1})...", end=" ")
                 
@@ -1029,6 +1003,7 @@ def run_multiple_splits_experiment(dataset_name: str, n_splits: int = 5, n_seeds
                     starting_lr=starting_lr,
                     split_id=split_id,
                     n_posterior_samples=n_posterior_samples,
+                    batch_size=batch_size,
                     track_elbo=track_elbo
                 )
                 
@@ -1074,6 +1049,7 @@ def compute_statistical_summary(results: List[Dict[str, Any]]) -> Dict[str, Any]
         acc_means = [r['acc_mean'] for r in group_results]
         acc_sample_means = [r['acc_sample_mean'] for r in group_results]
         acc_sample_stds = [r['acc_sample_std'] for r in group_results]
+        pred_entropies = [r['predictive_entropy_mean'] for r in group_results]
         training_times = [r['training_time'] for r in group_results]
         
         n_runs = len(group_results)
@@ -1111,6 +1087,7 @@ def compute_statistical_summary(results: List[Dict[str, Any]]) -> Dict[str, Any]
             'acc_mean_stats': compute_stats(acc_means),
             'acc_sample_mean_stats': compute_stats(acc_sample_means),
             'acc_sample_std_stats': compute_stats(acc_sample_stds),
+            'pred_entropy_stats': compute_stats(pred_entropies),
             'training_time_stats': compute_stats(training_times),
             'n_successful_runs': n_runs,
             'success_rate': n_runs / (len([r for r in results if r['dataset'] == dataset and r['method'] == method])),
@@ -1174,11 +1151,13 @@ def create_enhanced_results_table(summary: Dict[str, Any], significance_tests: D
     for (dataset, method), stats in summary.items():
         acc_mean_stats = stats['acc_mean_stats']
         acc_sample_stats = stats['acc_sample_mean_stats']
+        entropy_stats = stats['pred_entropy_stats']
         time_stats = stats['training_time_stats']
         
         # Format confidence intervals
         acc_mean_ci = f"[{acc_mean_stats['ci_lower']:.3f}, {acc_mean_stats['ci_upper']:.3f}]"
         acc_sample_ci = f"[{acc_sample_stats['ci_lower']:.3f}, {acc_sample_stats['ci_upper']:.3f}]"
+        entropy_ci = f"[{entropy_stats['ci_lower']:.3f}, {entropy_stats['ci_upper']:.3f}]"
         
         row = {
             'Dataset': dataset,
@@ -1187,6 +1166,8 @@ def create_enhanced_results_table(summary: Dict[str, Any], significance_tests: D
             'Acc_Mean_CI': acc_mean_ci,
             'Acc_Sample': f"{acc_sample_stats['mean']:.3f} ± {acc_sample_stats['std']:.3f}",
             'Acc_Sample_CI': acc_sample_ci,
+            'Entropy': f"{entropy_stats['mean']:.3f} ± {entropy_stats['std']:.3f}",
+            'Entropy_CI': entropy_ci,
             'Time_s': f"{time_stats['mean']:.1f} ± {time_stats['std']:.1f}",
             'N_Runs': stats['n_successful_runs'],
             'Success_Rate': f"{stats['success_rate']:.2f}",
@@ -1196,73 +1177,45 @@ def create_enhanced_results_table(summary: Dict[str, Any], significance_tests: D
     df = pd.DataFrame(rows)
     return df
 
-def main_single_split():
-    """Original main function - kept for backward compatibility"""
-    
-    # Set up timestamped results directory
-    run_dir, timestamp = setup_results_run("single_split_legacy")
-    
-    # Create experiment configuration
-    config = {
-        "experiment_mode": "single_split_legacy",
-        "n_epochs": 8000,
-        "seed": 42,
-    }
-    
-    print("🎯 VI COMPARISON - SINGLE SPLIT MODE")
-    print(f"Results directory: {run_dir}")
-    
-    # Save experiment metadata
-    save_experiment_metadata(run_dir, config)
-    
-    results = []
-    n_epochs = 8000  # Set small for quick check; increase for final runs
 
-    for dataset_name, loader in DATASETS.items():
-        print(f"=== Dataset: {dataset_name} ===")
-        X_train, y_train, X_test, y_test = loader()
-        for method in METHODS:
-            print(f"  > Method: {method}")
-            t0 = time.time()
-            acc_mean, acc_sample_mean, acc_sample_std, acc_mean_sem = run_method(
-                method, X_train, y_train, X_test, y_test, n_epochs=n_epochs, seed=42
-            )
-            print(f"    acc_mean={acc_mean:.4f}  acc_sample_mean={acc_sample_mean:.4f} ± {acc_sample_std:.4f}  (time: {time.time()-t0:.1f}s)")
-            results.append({
-                "dataset": dataset_name,
-                "method": method,
-                "acc_mean": acc_mean,
-                "acc_sample_mean": acc_sample_mean,
-                "acc_sample_std": acc_sample_std,
-                "acc_mean_sem": acc_mean_sem,
-                "n_test_samples": len(y_test),
-            })
-
-    df = pd.DataFrame(results)
-    
-    # Save to timestamped directory
-    results_csv = os.path.join(run_dir, "vi_comparison_table.csv") 
-    df.to_csv(results_csv, index=False)
-    
-    # Also save to legacy location for backward compatibility
-    ensure_dir("reproduce_plots/main_table")
-    df.to_csv("reproduce_plots/main_table/vi_comparison_table.csv", index=False)
-    
-    print("\n=== Results Table ===")
-    print(df)
-    print("\nLaTeX Table:")
-    print(df.to_latex(index=False, float_format="%.4f"))
-    print(f"\n✅ Results saved to: {run_dir}")
-    print(f"📁 Legacy location: reproduce_plots/main_table/vi_comparison_table.csv")
 
 def main_multiple_splits(n_splits: int = 5, n_seeds_per_split: int = 3, n_epochs: int = 8000, 
-                        starting_lr: float = 1e-6, n_posterior_samples: int = 50, 
-                        track_elbo: bool = False):
+                        starting_lr: float = None, n_posterior_samples: int = 50, 
+                        track_elbo: bool = False, single_dataset: str = None, 
+                        selected_methods: list = None):
     """Enhanced main function with multiple splits and statistical analysis"""
     
+    # Use dataset-specific hyperparameters if running a single dataset
+    DATASET_CONFIGS = {
+        "breast_cancer": {"batch_size": 64, "beta": 0.00005},
+        "sonar": {"batch_size": 20, "beta": 0.0005}, 
+        "spambase": {"batch_size": 32, "beta": 1e-6},
+        "diabetes": {"batch_size": 32, "beta": 1e-6},
+    }
+    
+    # Override learning rate for single dataset if not explicitly provided
+    if single_dataset and starting_lr is None:
+        config = DATASET_CONFIGS.get(single_dataset, {"beta": 1e-6})
+        starting_lr = config["beta"]
+    elif starting_lr is None:
+        starting_lr = 1e-6
+    
     # Set up timestamped results directory
-    experiment_type = "all_datasets_all_methods_with_elbo" if track_elbo else "all_datasets_all_methods"
+    if single_dataset:
+        experiment_type = f"{single_dataset}_all_methods_with_elbo" if track_elbo else f"{single_dataset}_all_methods"
+    else:
+        experiment_type = "all_datasets_all_methods_with_elbo" if track_elbo else "all_datasets_all_methods"
     run_dir, timestamp = setup_results_run(experiment_type)
+    
+    # Filter methods based on selection
+    if selected_methods:
+        methods_to_run = [m for m in METHODS if m in selected_methods]
+        if not methods_to_run:
+            raise ValueError(f"No valid methods selected. Available: {METHODS}")
+        print(f"🎯 Running selected methods: {methods_to_run}")
+    else:
+        methods_to_run = METHODS
+        print(f"🎯 Running all methods: {methods_to_run}")
     
     # Create experiment configuration
     config = {
@@ -1272,11 +1225,12 @@ def main_multiple_splits(n_splits: int = 5, n_seeds_per_split: int = 3, n_epochs
         "starting_lr": starting_lr,
         "n_posterior_samples": n_posterior_samples,
         "track_elbo": track_elbo,
+        "methods_to_run": methods_to_run,
     }
     
     print("🎯 ENHANCED VI COMPARISON WITH MULTIPLE SPLITS")
     print(f"Results directory: {run_dir}")
-    print(f"Configuration: {n_splits} splits × {n_seeds_per_split} seeds × {len(METHODS)} methods")
+    print(f"Configuration: {n_splits} splits × {n_seeds_per_split} seeds × {len(methods_to_run)} methods")
     print(f"Epochs: {n_epochs}, Learning rate: {starting_lr}")
     print(f"Posterior samples: {n_posterior_samples}")
     if track_elbo:
@@ -1288,8 +1242,9 @@ def main_multiple_splits(n_splits: int = 5, n_seeds_per_split: int = 3, n_epochs
     
     all_results = []
     
-    # Run experiments for each dataset
-    for dataset_name in DATASETS_MULTIPLE_SPLITS.keys():
+    # Run experiments for each dataset (or single dataset if specified)
+    datasets_to_run = [single_dataset] if single_dataset else DATASETS_MULTIPLE_SPLITS.keys()
+    for dataset_name in datasets_to_run:
         dataset_results = run_multiple_splits_experiment(
             dataset_name=dataset_name,
             n_splits=n_splits,
@@ -1297,7 +1252,8 @@ def main_multiple_splits(n_splits: int = 5, n_seeds_per_split: int = 3, n_epochs
             n_epochs=n_epochs,
             starting_lr=starting_lr,
             n_posterior_samples=n_posterior_samples,
-            track_elbo=track_elbo
+            track_elbo=track_elbo,
+            methods_to_run=methods_to_run
         )
         all_results.extend(dataset_results)
     
@@ -1453,17 +1409,43 @@ def main():
         # Check for ELBO tracking flag
         track_elbo = "--track-elbo" in sys.argv
         
+        # Check for single dataset flag
+        single_dataset = None
+        if "--single-dataset" in sys.argv:
+            idx = sys.argv.index("--single-dataset")
+            if idx + 1 < len(sys.argv):
+                single_dataset = sys.argv[idx + 1]
+        
+        # Check for method selection flag
+        selected_methods = None
+        if "--methods" in sys.argv:
+            idx = sys.argv.index("--methods")
+            if idx + 1 < len(sys.argv):
+                method_str = sys.argv[idx + 1]
+                # Parse comma-separated methods
+                selected_methods = [m.strip() for m in method_str.split(",")]
+                # Validate methods
+                valid_methods = {"bbvi", "natgrad_studentt", "natgrad_nw"}
+                invalid = [m for m in selected_methods if m not in valid_methods]
+                if invalid:
+                    print(f"❌ Invalid methods: {invalid}")
+                    print(f"✅ Valid methods: {list(valid_methods)}")
+                    sys.exit(1)
+        
         main_multiple_splits(
             n_splits=n_splits, 
             n_seeds_per_split=n_seeds, 
             n_epochs=n_epochs,
-            starting_lr=1e-6,
+            starting_lr=None,  # Allow dataset-specific override
             n_posterior_samples=50,
-            track_elbo=track_elbo
+            track_elbo=track_elbo,
+            single_dataset=single_dataset,
+            selected_methods=selected_methods
         )
     else:
-        # Original mode for backward compatibility
-        main_single_split()
+        # For backward compatibility, run with default multiple splits settings
+        print("ℹ️  Running with default multiple splits settings (recommended)")
+        main_multiple_splits()
 
 if __name__ == "__main__":
     main() 
