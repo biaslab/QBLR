@@ -201,13 +201,11 @@ class BayesianLogisticRegression(BayesianModel):
         n_params = self.param_dim
         hessian = jnp.zeros((n_params, n_params))
 
-        # First, fill Hessian block for weights x weights
-        for i in range(n_samples):
-            # Outer product of x_i with itself, scaled by p_i(1-p_i)
-            x_i = x[i]
-            x_outer = jnp.outer(x_i, x_i) * p_times_1mp[i]
-            # Add to weights block
-            hessian = hessian.at[:-1, :-1].add(x_outer)
+        # VECTORIZED: Compute Hessian block for weights x weights
+        # This replaces the naive Python loop with Einstein summation
+        # ∑ᵢ p_i(1-p_i) * x_i ⊗ x_i = einsum('i,ij,ik->jk', p_times_1mp, x, x)
+        hessian_weights = jnp.einsum('i,ij,ik->jk', p_times_1mp, x, x)
+        hessian = hessian.at[:-1, :-1].set(hessian_weights)
 
         # Fill Hessian block for weights x bias
         x_weighted = x.T @ p_times_1mp  # Shape (n_features,)

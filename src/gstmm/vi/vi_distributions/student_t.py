@@ -1,7 +1,8 @@
+from functools import partial
 import jax
 import jax.numpy as jnp
 import jax.scipy.stats
-from jax import random
+from jax import random, lax
 from jax.scipy.special import digamma, gammaln
 
 from gstmm.vi.base import VariationalDistribution
@@ -157,6 +158,7 @@ class StudentTDistribution(VariationalDistribution):
 
         return z_samples, w_samples
 
+    @partial(jax.jit, static_argnums=(0, 4))  # JIT with static n_samples for optimal performance
     def sample_with_params(
         self,
         mu: jnp.ndarray,
@@ -167,19 +169,19 @@ class StudentTDistribution(VariationalDistribution):
     ):
         """
         Sample from the Student's t distribution with given parameters.
-        Pure function for use in JIT-compiled contexts.
+        Pure function optimized for JAX with consistent shapes.
 
         Args:
             mu: Mean parameter
             sigma: Scale parameter (std dev)
             a: Shape parameter
-            n_samples: Number of samples to generate
+            n_samples: Number of samples to generate (static for JIT)
             key: PRNG key for sampling
 
         Returns:
             Tuple of (z_samples, w_samples)
-            - z_samples: Parameter samples of shape (n_samples, dim) or (dim,) if n_samples=1
-            - w_samples: Auxiliary weight samples of shape (n_samples,) or scalar if n_samples=1
+            - z_samples: Parameter samples of shape (n_samples, dim) - ALWAYS leading axis
+            - w_samples: Auxiliary weight samples of shape (n_samples,) - ALWAYS leading axis
         """
         if key is None:
             raise ValueError("PRNGKey must be provided for sample_with_params")
@@ -187,28 +189,20 @@ class StudentTDistribution(VariationalDistribution):
         key_w, key_z = random.split(key)
         dim = mu.shape[0]
 
-        # Sample w from inverse gamma IG(a,a)
-        # We sample from gamma and take reciprocal
-        # w_samples = random.gamma(key_w, self.a, (n_samples,)) / self.a
-        # w_samples = 1.0 / w_samples
-        # Corrected: w ~ Gamma(a,1)
-        w_samples = random.gamma(key_w, self.a, shape=(n_samples,))
-
-        # Sample z from N(μ, w*Σ)
-        def sample_one_z(w_i, key_i_z):
-            noise = random.normal(key_i_z, (dim,))
-            # return mu + jnp.sqrt(w_i) * sigma * noise # Original incorrect scaling
-            # Corrected scaling: variance = Sigma / w
-            return mu + (sigma / jnp.sqrt(jnp.maximum(w_i, 1e-8))) * noise
-
-        if n_samples == 1:
-            # Ensure w_samples is scalar if n_samples is 1 for consistency if used directly
-            w_s = w_samples[0] if hasattr(w_samples, "__len__") else w_samples
-            z_samples = sample_one_z(w_s, key_z)
-        else:
-            keys_z_vmap = random.split(key_z, n_samples)
-            z_samples = jax.vmap(sample_one_z)(w_samples, keys_z_vmap)
-
+        # FIXED: Always keep leading sample axis - no branching on n_samples!
+        # Sample w from Gamma(a,1) - shape always (n_samples,)
+        w_samples = random.gamma(key_w, a, shape=(n_samples,))
+        
+        # ADVANCED OPTIMIZATION: Stability tricks for better performance
+        # 1. Clip once outside the computation (avoid repeated jnp.maximum)
+        w_safe = jnp.maximum(w_samples, 1e-8)
+        # 2. Use lax.rsqrt for better numerical stability and performance
+        rsqrt_w = jax.lax.rsqrt(w_safe)  # More efficient than 1/sqrt
+        
+        # Sample z using optimized vectorized approach - shape always (n_samples, dim)
+        eps = random.normal(key_z, (n_samples, dim))  # Vectorized noise
+        z_samples = mu[None, :] + (sigma[None, :] * rsqrt_w[:, None]) * eps
+        
         return z_samples, w_samples
 
     def log_prob(self, z_samples, w_samples):
@@ -393,6 +387,7 @@ class StudentTDistribution(VariationalDistribution):
 
         return self.get_params()
 
+    @partial(jax.jit, static_argnums=(0,))  # JIT compile for hot path speedup! (only self is static)
     def compute_update_targets_with_params(
         self,
         mu_curr: jnp.ndarray,  # Current mu
@@ -451,21 +446,23 @@ class StudentTDistribution(VariationalDistribution):
         # The terms here match the original single-sample `compute_update_targets`.
         # We need to average the effect of these terms over the S samples.
 
+        # OPTIMIZED: Compute reciprocal ONCE, then use multiplication (faster than division)
+        # This replaces 3 separate division operations with 1 reciprocal + multiplications
+        inv_w_batch = 1.0 / w_batch  # Single reciprocal computation: (S,)
+        inv_w_expanded = inv_w_batch[:, None]  # Broadcast shape: (S,1)
+        
         # For target_inv_sigma_sq: E_q[ (fn_hessian_d / w_s) ] + 1/N (element-wise for d)
-        # Average (fn_hessian_d / w_s) over samples s.
-        # hess_f is (S,D), w_batch is (S,). Need (S,D) / (S,1) essentially.
-        avg_hess_div_w = jnp.mean(hess_f / w_batch[:, None], axis=0)
+        # Use multiplication instead of division (OPTIMIZED)
+        avg_hess_div_w = jnp.mean(hess_f * inv_w_expanded, axis=0)  # (S,D) * (S,1) -> (S,D) -> (D,)
         target_inv_sigma_sq = avg_hess_div_w + (
             self.prior_a0 / (N * a_stable)
         )  # Regularizer from Lin A.30 for 1/sigma^2
-        # Original had 1/N, Lin has prior term. Let's use Lin for NG.
-        # Lin: E[1/w_s] H_dd + 2 a_0 / (N alpha_0) (alpha_0 is 'a')
-        # Assuming E[1/w] is approximated by 1/w_s from sample.
-        # Using self.prior_a0 as the prior for a.
-        # For target_mu: E_q[ (fn_grad_d / w_s) ] + mu_d / (N * w_s) is not quite right from Lin.
+        
+        # For target_mu: E_q[ (fn_grad_d / w_s) ] + mu_d / (N * w_s)
         # Lin A.30: E_q[1/w_s grad_d] + E_q[1/w_s] mu_d/N
-        avg_grad_div_w = jnp.mean(grad_f / w_batch[:, None], axis=0)
-        avg_inv_w = jnp.mean(1.0 / w_batch, axis=0)
+        # Use multiplication instead of division (OPTIMIZED)
+        avg_grad_div_w = jnp.mean(grad_f * inv_w_expanded, axis=0)  # (S,D) * (S,1) -> (S,D) -> (D,)
+        avg_inv_w = jnp.mean(inv_w_batch, axis=0)  # (S,) -> scalar
         # Original code: update_mu_direction = fn_grad + mu_old / N. Averaged: avg(fn_grad) + mu_curr/N.
         # Lin (A.30): target_mu_d = mu_d - sigma_d^2 * ( E[grad_d/w] + E[1/w] * mu_d / N )
         # This is a target for mu, not an update direction for d_mu.
@@ -490,6 +487,7 @@ class StudentTDistribution(VariationalDistribution):
             "target_a": target_a,
         }
 
+    @partial(jax.jit, static_argnums=(0,))  # JIT compile for hot path speedup!
     def compute_updated_params(
         self,
         mu_curr: jnp.ndarray,  # Current mu

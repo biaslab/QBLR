@@ -13,3 +13,12 @@ results_baseline
 
 # Virtual environments
 .venv
+
+vi_comparison_detailed_results.csv
+vi_comparison_detailed_results_with_elbo.csv
+vi_comparison_enhanced_summary.csv
+vi_comparison_enhanced_summary_with_elbo.csv
+vi_comparison_significance_tests.csv
+vi_comparison_significance_tests_with_elbo.csv
+
+elbo_plots/*
