@@ -3,6 +3,7 @@ from functools import partial
 import jax
 import jax.numpy as jnp
 import jax.random as jr
+from jax import lax
 
 from gstmm.vi.base import VariationalInference
 from gstmm.vi.vi_distributions import NormalWishartDistribution, StudentTDistribution
@@ -299,6 +300,65 @@ class NaturalGradientVI(VariationalInference):
 
         return updated_params_dict_to_return
 
+    # ---------------------------------------------------------------------
+    # JIT-COMPILED EPOCH PROCESSOR - Eliminates Python loops!
+    # ---------------------------------------------------------------------
+    @partial(jax.jit, static_argnums=(0, 3, 4))  
+    def _process_epoch_studentt(self, params_tuple, data, n_batches, batch_size, key, N, beta):
+        """
+        JIT-compiled epoch processing for StudentT - NO Python loops!
+        This replaces the entire Python training loop with compiled JAX operations.
+        
+        Args:
+            params_tuple: (mu, sigma, a) parameters
+            data: (x, y) full dataset  
+            n_batches: Number of batches per epoch (static)
+            batch_size: Batch size (static)
+            key: PRNG key (functional - no mutation!)
+            N: Dataset size
+            beta: Learning rate
+            
+        Returns:
+            (updated_params_tuple, final_key): Functionally updated parameters and key
+        """
+        x, y = data
+        
+        # Functional PRNG handling - no state mutation!
+        key, shuffle_key = jr.split(key)
+        perm = jr.permutation(shuffle_key, x.shape[0])
+        x_shuffled = x[perm]
+        y_shuffled = y[perm]
+        
+        # JIT-compiled batch processing using lax.scan
+        def process_single_batch(carry, batch_idx):
+            current_params, current_key = carry
+            
+            # Extract batch using efficient dynamic_slice
+            start_idx = batch_idx * batch_size
+            x_batch = lax.dynamic_slice(x_shuffled, (start_idx, 0), (batch_size, x.shape[1]))
+            y_batch = lax.dynamic_slice(y_shuffled, (start_idx,), (batch_size,))
+            
+            # Update parameters using JIT-compiled worker
+            current_key, update_key = jr.split(current_key)
+            updated_params, _ = self._single_update_step_impl_st(
+                *current_params,
+                update_key, 
+                (x_batch, y_batch), 
+                N, 
+                beta
+            )
+            
+            return (updated_params, current_key), None
+        
+        # Process ALL batches in compiled code - no Python loops!
+        (final_params, final_key), _ = lax.scan(
+            process_single_batch, 
+            (params_tuple, key), 
+            jnp.arange(n_batches)
+        )
+        
+        return final_params, final_key
+
     # Renamed for clarity, specific to NormalWishart parameter structure
     @partial(jax.jit, static_argnums=(0,))
     def _single_update_step_impl_nw(
@@ -436,80 +496,152 @@ class NaturalGradientVI(VariationalInference):
         nan_count = 0
         max_nan_retries = 3
 
-        # Training loop
-        for epoch in range(n_epochs):
-            try:
-                # Shuffle data
-                key, subkey = jr.split(self.rng)
-                perm = jr.permutation(subkey, n_samples)
-                x_shuffled = x[perm]
-                y_shuffled = y[perm]
-
-                # Process batches
-                for i in range(n_batches):
-                    # Get batch
-                    start_idx = i * batch_size
-                    end_idx = start_idx + batch_size
-                    x_batch = x_shuffled[start_idx:end_idx]
-                    y_batch = y_shuffled[start_idx:end_idx]
-
-                    # Update parameters
-                    key, subkey = jr.split(key)
-                    self.single_update_step(
-                        (x_batch, y_batch),
-                        N=n_samples,
-                        beta=beta,
+        # OPTIMIZED TRAINING LOOP - JIT compiled for StudentT!
+        if isinstance(self.variational_dist, StudentTDistribution):
+            # Use JIT-compiled epoch processor for massive speedup
+            current_key = self.rng
+            current_params = self.variational_dist.open_params_dict(self.variational_dist.get_params())
+            
+            for epoch in range(n_epochs):
+                try:
+                    # JIT-compiled epoch processing - NO Python loops!
+                    current_key, epoch_key = jr.split(current_key)
+                    current_params, current_key = self._process_epoch_studentt(
+                        current_params, 
+                        (x, y), 
+                        n_batches, 
+                        batch_size, 
+                        epoch_key, 
+                        n_samples, 
+                        beta
                     )
 
-                # Compute ELBO and test accuracy at log intervals
-                if epoch % elbo_log_freq == 0 or epoch == n_epochs - 1:
-                    key, subkey = jr.split(key)
-                    elbo, log_joint_mean, log_var_mean = self.compute_elbo(
-                        (x, y),
-                        n_samples=self.n_elbo_samples,
-                        key=subkey,
-                    )
-                    elbo_values.append(elbo)
+                    # Compute ELBO and test accuracy at log intervals
+                    if epoch % elbo_log_freq == 0 or epoch == n_epochs - 1:
+                        current_key, elbo_key = jr.split(current_key)
+                        
+                        # Temporarily update distribution for ELBO computation
+                        self.variational_dist.set_params(current_params)
+                        elbo, log_joint_mean, log_var_mean = self.compute_elbo(
+                            (x, y),
+                            n_samples=self.n_elbo_samples,
+                            key=elbo_key,
+                        )
+                        elbo_values.append(elbo)
 
-                    # Compute test accuracy if test data is provided
-                    test_acc = None
-                    if test_data is not None:
-                        x_test, y_test = test_data
+                        # Compute test accuracy if test data is provided
+                        test_acc = None
+                        if test_data is not None:
+                            x_test, y_test = test_data
+                            current_key, pred_key = jr.split(current_key)
+                            y_pred_mean, _ = self.predict(x_test, n_samples=100, key=pred_key)
+                            y_pred_class = (y_pred_mean > 0.5).astype(int)
+                            test_acc = float(jnp.mean(y_pred_class == y_test))
+                            test_accuracies.append(test_acc)
+
+                        if verbose:
+                            if test_acc is not None:
+                                print(
+                                    f"Epoch {epoch}: ELBO = {elbo:.2f}, E[log p] = {log_joint_mean:.2f}, KL = {log_var_mean:.2f}, Test Acc = {test_acc:.4f}",
+                                )
+                            else:
+                                print(
+                                    f"Epoch {epoch}: ELBO = {elbo:.2f}, E[log p] = {log_joint_mean:.2f}, KL = {log_var_mean:.2f}",
+                                )
+
+                except ValueError as e:
+                    if "NaN" in str(e) and nan_count < max_nan_retries:
+                        # Reduce learning rate and retry
+                        nan_count += 1
+                        beta *= 0.1  # Reduce learning rate by 10x
+                        print(
+                            f"NaN detected at epoch {epoch}. Reducing learning rate to {beta:.7f} and retrying.",
+                        )
+                        # Continue to next epoch with reduced learning rate
+                        continue
+                    else:
+                        # If too many NaN errors or other error, re-raise
+                        raise
+            
+            # Update final state
+            self.rng = current_key
+            self.variational_dist.set_params(current_params)
+                                
+        else:
+            # FALLBACK: Original Python loop for other distributions (NormalWishart)
+            for epoch in range(n_epochs):
+                try:
+                    # Shuffle data
+                    key, subkey = jr.split(self.rng)
+                    perm = jr.permutation(subkey, n_samples)
+                    x_shuffled = x[perm]
+                    y_shuffled = y[perm]
+
+                    # Process batches
+                    for i in range(n_batches):
+                        # Get batch
+                        start_idx = i * batch_size
+                        end_idx = start_idx + batch_size
+                        x_batch = x_shuffled[start_idx:end_idx]
+                        y_batch = y_shuffled[start_idx:end_idx]
+
+                        # Update parameters
                         key, subkey = jr.split(key)
-                        y_pred_mean, _ = self.predict(x_test, n_samples=100, key=subkey)
-                        y_pred_class = (y_pred_mean > 0.5).astype(int)
-                        test_acc = float(jnp.mean(y_pred_class == y_test))
-                        test_accuracies.append(test_acc)
+                        self.single_update_step(
+                            (x_batch, y_batch),
+                            N=n_samples,
+                            beta=beta,
+                        )
 
-                    if verbose:
-                        if test_acc is not None:
-                            print(
-                                f"Epoch {epoch}: ELBO = {elbo:.2f}, E[log p] = {log_joint_mean:.2f}, KL = {log_var_mean:.2f}, Test Acc = {test_acc:.4f}",
-                            )
-                        else:
-                            print(
-                                f"Epoch {epoch}: ELBO = {elbo:.2f}, E[log p] = {log_joint_mean:.2f}, KL = {log_var_mean:.2f}",
-                            )
+                    # Compute ELBO and test accuracy at log intervals
+                    if epoch % elbo_log_freq == 0 or epoch == n_epochs - 1:
+                        key, subkey = jr.split(key)
+                        elbo, log_joint_mean, log_var_mean = self.compute_elbo(
+                            (x, y),
+                            n_samples=self.n_elbo_samples,
+                            key=subkey,
+                        )
+                        elbo_values.append(elbo)
 
-            except ValueError as e:
-                if "NaN" in str(e) and nan_count < max_nan_retries:
-                    # Reduce learning rate and retry
-                    nan_count += 1
-                    beta *= 0.1  # Reduce learning rate by 10x
-                    print(
-                        f"NaN detected at epoch {epoch}. Reducing learning rate to {beta:.7f} and retrying.",
-                    )
+                        # Compute test accuracy if test data is provided
+                        test_acc = None
+                        if test_data is not None:
+                            x_test, y_test = test_data
+                            key, subkey = jr.split(key)
+                            y_pred_mean, _ = self.predict(x_test, n_samples=100, key=subkey)
+                            y_pred_class = (y_pred_mean > 0.5).astype(int)
+                            test_acc = float(jnp.mean(y_pred_class == y_test))
+                            test_accuracies.append(test_acc)
 
-                    # Restore parameters from previous epoch (if available)
-                    if epoch > 0:
-                        # Just continue with current params, next update will use reduced beta
-                        pass
+                        if verbose:
+                            if test_acc is not None:
+                                print(
+                                    f"Epoch {epoch}: ELBO = {elbo:.2f}, E[log p] = {log_joint_mean:.2f}, KL = {log_var_mean:.2f}, Test Acc = {test_acc:.4f}",
+                                )
+                            else:
+                                print(
+                                    f"Epoch {epoch}: ELBO = {elbo:.2f}, E[log p] = {log_joint_mean:.2f}, KL = {log_var_mean:.2f}",
+                                )
 
-                    # Skip to next epoch
-                    continue
-                else:
-                    # If too many NaN errors or other error, re-raise
-                    raise
+                except ValueError as e:
+                    if "NaN" in str(e) and nan_count < max_nan_retries:
+                        # Reduce learning rate and retry
+                        nan_count += 1
+                        beta *= 0.1  # Reduce learning rate by 10x
+                        print(
+                            f"NaN detected at epoch {epoch}. Reducing learning rate to {beta:.7f} and retrying.",
+                        )
+
+                        # Restore parameters from previous epoch (if available)
+                        if epoch > 0:
+                            # Just continue with current params, next update will use reduced beta
+                            pass
+
+                        # Skip to next epoch
+                        continue
+                    else:
+                        # If too many NaN errors or other error, re-raise
+                        raise
 
         # Return both ELBO and test accuracies if available
         if test_data is not None:
