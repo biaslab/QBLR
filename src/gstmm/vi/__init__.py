@@ -1,3 +1,7 @@
+# Import core classes
+from .bbvi import BBVI
+from .bbvi_dog import BBVIDoG
+
 class VariationalDistribution:
     """Base class for variational distributions"""
 

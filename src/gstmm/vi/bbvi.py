@@ -6,6 +6,12 @@ import jax.numpy as jnp
 import jax.random as jr
 import numpy as np
 
+from .utils.posterior_metrics import (
+    compute_posterior_predictive_samples, 
+    compute_map_accuracy,
+    format_posterior_metrics
+)
+
 class BBVI:
     def __init__(self, model, variational_dist):
         self.model = model
@@ -64,3 +70,77 @@ class BBVI:
                 break
         self.variational_dist.set_params(params)
         return elbo_history
+    
+    def compute_posterior_metrics(self, test_data, n_posterior_samples=50, key=None):
+        """
+        Compute posterior predictive metrics including uncertainty quantification.
+        
+        Args:
+            test_data: Tuple of (X_test, y_test)
+            n_posterior_samples: Number of posterior samples for uncertainty estimation
+            key: PRNG key for sampling
+            
+        Returns:
+            Dict with MAP accuracy, posterior sampling accuracy stats, and uncertainty metrics
+        """
+        if key is None:
+            key = jr.PRNGKey(0)
+        
+        X_test, y_test = test_data
+        
+        # Compute MAP accuracy
+        map_accuracy = compute_map_accuracy(self.model, self.variational_dist, X_test, y_test)
+        
+        # Compute posterior predictive samples and uncertainty
+        posterior_metrics = compute_posterior_predictive_samples(
+            self.model, self.variational_dist, X_test, y_test, 
+            n_samples=n_posterior_samples, key=key
+        )
+        
+        return {
+            'map_accuracy': map_accuracy,
+            **posterior_metrics
+        }
+    
+    def fit_with_evaluation(self, data, test_data=None, n_epochs=100, batch_size=32, 
+                           beta=0.01, n_samples=10, n_posterior_samples=50, seed=0, verbose=True):
+        """
+        Fit the model and evaluate with posterior uncertainty quantification.
+        
+        Args:
+            data: Training data (x, y)
+            test_data: Test data (x_test, y_test) for evaluation
+            n_epochs: Number of training epochs
+            batch_size: Batch size for mini-batch training
+            beta: Learning rate
+            n_samples: Number of MC samples per ELBO estimate
+            n_posterior_samples: Number of posterior samples for uncertainty estimation
+            seed: Random seed
+            verbose: Whether to print training progress and evaluation metrics
+            
+        Returns:
+            Tuple of (elbo_history, evaluation_metrics)
+        """
+        # Training
+        elbo_history = self.fit(
+            data, n_epochs=n_epochs, batch_size=batch_size, 
+            beta=beta, n_samples=n_samples, seed=seed, verbose=verbose
+        )
+        
+        # Evaluation
+        evaluation_metrics = None
+        if test_data is not None:
+            key = jr.PRNGKey(seed + 1000)  # Different seed for evaluation
+            evaluation_metrics = self.compute_posterior_metrics(
+                test_data, n_posterior_samples=n_posterior_samples, key=key
+            )
+            
+            if verbose:
+                print("\n" + "="*60)
+                print("EVALUATION RESULTS:")
+                print(format_posterior_metrics(
+                    evaluation_metrics['map_accuracy'], evaluation_metrics
+                ))
+                print("="*60)
+        
+        return elbo_history, evaluation_metrics
