@@ -4,7 +4,6 @@ This repository implements Bayesian Logistic Regression using two approaches:
 1. Student's t variational approximation with natural gradient variational inference (based on the work of Lin et al.)
 2. Normal-Wishart approximation (Quotient Bayesian Learning Rule)
 
-**🎯 For complete reviewer response workflow, see [Complete Reviewer Response Workflow](#-complete-reviewer-response-workflow) section below.**
 
 ## Installation
 
@@ -117,104 +116,6 @@ python bayesian_logistic_nw.py --dataset synthetic --epochs 100 --batch_size 10 
 **When Acc_Sample > Acc_Mean:**
 - Uncertainty averaging helps performance
 - Posterior captures beneficial parameter diversity
-
-## 🎯 Complete Reviewer Response Workflow
-
-### Step 1: Generate Robust Statistical Results
-
-For publication-quality results with multiple train/test splits:
-
-```bash
-# Recommended: 5 splits × 3 seeds × 8000 epochs with ELBO tracking
-uv run python run_vi_comparison.py --multiple-splits 5 3 8000 --track-elbo
-
-# Quick test: 3 splits × 2 seeds × 1000 epochs  
-uv run python run_vi_comparison.py --multiple-splits 3 2 1000 --track-elbo
-
-# Results automatically saved to timestamped directory:
-# results/all_datasets_all_methods_with_elbo_YYYYMMDD_HHMMSS/
-#   ├── vi_comparison_detailed_results.csv
-#   ├── vi_comparison_enhanced_summary.csv
-#   ├── vi_comparison_significance_tests.csv
-#   ├── vi_comparison_latex_table.txt      # Ready-to-copy LaTeX table
-#   ├── elbo_plots/                        # Essential ELBO plots for reviewers
-#   │   ├── elbo_method_across_datasets_*.png
-#   │   └── horizontal_projection_ablation.png
-#   └── experiment_metadata.json
-```
-
-### Step 2: Publication Materials (Automatically Generated!)
-
-```bash
-# Everything is automatically saved in the timestamped directory:
-# results/all_datasets_all_methods_with_elbo_YYYYMMDD_HHMMSS/
-#   ├── vi_comparison_latex_table.txt      # Ready-to-copy LaTeX table
-#   └── elbo_plots/                        # Essential ELBO plots for reviewers
-#       ├── elbo_method_across_datasets_*.png
-#       └── horizontal_projection_ablation.png
-
-# Manual table generation (optional):
-uv run python convert_results_to_latex.py
-
-# Manual ELBO plots with additional analysis (optional)
-uv run python create_elbo_plots.py --all
-```
-
-### Step 3: Optional Additional Analysis
-
-If reviewers request more detailed analysis:
-
-```bash
-# Add combined ELBO comparison plots
-uv run python create_elbo_plots.py --combined
-
-# Add individual method-dataset detailed plots
-uv run python create_elbo_plots.py --individual
-
-# Add convergence analysis
-uv run python create_elbo_plots.py --convergence
-
-# Generate all possible plots
-uv run python create_elbo_plots.py --all
-```
-
-## 📁 Results Organization
-
-All experiments automatically save results to timestamped directories:
-
-```
-results/
-├── all_datasets_all_methods_20250127_162345/     # Multiple splits without ELBO
-├── all_datasets_all_methods_with_elbo_20250127_163021/  # With ELBO tracking
-├── single_split_legacy_20250127_164512/          # Legacy single split mode
-└── bayesian_logistic_synthetic_20250127_165234/  # Individual runs
-```
-
-**Benefits:**
-- **No overwriting** - Each run gets its own directory
-- **Complete reproducibility** - All parameters saved in `experiment_metadata.json`
-- **Easy comparison** - Compare different configurations side-by-side
-- **Backward compatibility** - Key files also saved to root directory
-
-## 📋 Reviewer Response Materials
-
-After running the complete workflow, you'll have:
-
-### 📊 **Statistical Evidence (Addresses Concern 1)**
-- `vi_comparison_enhanced_summary_with_elbo.csv` - Statistical summary with confidence intervals
-- `vi_comparison_significance_tests_with_elbo.csv` - Statistical significance testing
-- LaTeX table output - Copy-paste ready for paper
-
-### 📈 **ELBO Visualization (Addresses Concern 2)**  
-- **Method-across-datasets subplots** - 3 figures showing each method's consistency across all datasets
-- **Horizontal projection ablation** - Evidence for QBLR stabilization technique
-- **Optional**: Combined comparison plots and detailed convergence analysis
-
-### 🎲 **Posterior Predictions (Addresses Concern 3)**
-- **Acc_Mean**: MAP-like performance (posterior mean parameters)
-- **Acc_Sample**: Bayesian predictive performance (uncertainty averaging)  
-- **Enhanced sampling**: 50 posterior samples (vs original 10)
-- **Uncertainty quantification**: Predictive entropy and calibration metrics
 
 ## 🚀 Quick Rebuttal Setup
 
